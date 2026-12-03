@@ -294,6 +294,11 @@ hapi:
       manage_url: ${OAUTH_MANAGE_URL}
       identity_header_clients: ${OAUTH_IDENTITY_HEADER_CLIENTS:}
 
+    # Record an IHE BALP AuditEvent for each read, search, create, update and delete, in the
+    # request's partition.
+    balp:
+      enabled: ${BALP_ENABLED:false}
+
     smart:
       issuer: ${SMART_ISSUER}
       jwks_url: ${SMART_JWKS_URL}

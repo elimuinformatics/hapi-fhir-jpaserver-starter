@@ -9,6 +9,7 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
+import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.jpa.api.IDaoRegistry;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.config.ThreadPoolFactoryConfig;
@@ -18,6 +19,7 @@ import ca.uhn.fhir.jpa.binary.interceptor.BinaryStorageInterceptor;
 import ca.uhn.fhir.jpa.binary.provider.BinaryAccessProvider;
 import ca.uhn.fhir.jpa.config.util.HapiEntityManagerFactoryUtil;
 import ca.uhn.fhir.jpa.config.util.ResourceCountCacheUtil;
+import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.dao.FulltextSearchSvcImpl;
 import ca.uhn.fhir.jpa.dao.IFulltextSearchSvc;
 import ca.uhn.fhir.jpa.dao.search.HSearchSortHelperImpl;
@@ -46,6 +48,7 @@ import ca.uhn.fhir.jpa.search.StaleSearchDeletingSvcImpl;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.jpa.starter.annotations.OnCorsPresent;
 import ca.uhn.fhir.jpa.starter.annotations.OnImplementationGuidesPresent;
+import ca.uhn.fhir.jpa.starter.audit.balp.BalpAuditRegistration;
 import ca.uhn.fhir.jpa.starter.common.validation.IRepositoryValidationInterceptorFactory;
 import ca.uhn.fhir.jpa.starter.ig.IImplementationGuideOperationProvider;
 import ca.uhn.fhir.jpa.starter.interceptor.OAuthCapabilityStatementCustomizer;
@@ -97,6 +100,7 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.web.cors.CorsConfiguration;
 
 import java.util.Arrays;
@@ -476,6 +480,15 @@ public class StarterJpaConfig {
 				fhirServer.registerInterceptor(new ConsentInterceptor(new OAuthConsentService(daoRegistry, appProperties)));
 			}
 		}
+
+		// IHE BALP: an AuditEvent for each RESTful data access, in the request's partition
+		BalpAuditRegistration.registerIfEnabled(
+				fhirServer,
+				appProperties,
+				daoRegistry,
+				() -> appContext.getBean(IHapiTransactionService.class),
+				() -> appContext.getBean(IInterceptorService.class),
+				() -> SharedEntityManagerCreator.createSharedEntityManager(appContext.getBean(EntityManagerFactory.class)));
 
 		// Support for SMART on FHIR launchers
 		fhirServer.registerInterceptor(new SmartWellKnownInterceptor(appProperties));
