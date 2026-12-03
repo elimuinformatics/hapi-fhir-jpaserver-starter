@@ -381,6 +381,19 @@ or
 
 2) classes will be instantiated via reflection if no matching Bean is found
 
+## Recording BALP AuditEvents
+
+Set `hapi.fhir.balp.enabled` (environment variable `BALP_ENABLED`) to `true` to record an IHE
+[BALP](https://profiles.ihe.net/ITI/BALP/) `AuditEvent` for each read, search, create, update and
+delete. It is off by default. Each event is stored through the `AuditEvent` DAO in the partition of the
+request it audits, after that request's transaction commits. Requests on `AuditEvent` itself are not
+audited, and the search URL is removed from query events. A failure to store an event is logged at
+ERROR and never fails the client's request. A reference from an `AuditEvent` does not block deleting the
+resource it points to; a reference from any other resource still does.
+
+`_history` reads and extended operations such as `$everything` are not captured. A deployment that
+replaces `application.yaml` with `--spring.config.location` must add the property to its own file.
+
 ## Adding custom operations(providers)
 Custom operations(providers) can be registered with the server by including the property `hapi.fhir.custom-provider-classes`. This will take a comma separated list of fully-qualified class names which will be registered with the server.
 Providers will be discovered in one of two ways:
