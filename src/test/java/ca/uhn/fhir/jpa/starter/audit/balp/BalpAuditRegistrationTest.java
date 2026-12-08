@@ -6,11 +6,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
+import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.starter.AppProperties;
@@ -36,12 +38,43 @@ class BalpAuditRegistrationTest {
 
 	@Test
 	void registersTheCaptureInterceptorWhenEnabled() {
-		AppProperties appProperties = new AppProperties();
-		appProperties.getBalp().setEnabled(true);
+		when(myServer.getFhirContext()).thenReturn(FhirContext.forR4Cached());
 
-		assertTrue(BalpAuditRegistration.registerIfEnabled(
-				myServer, appProperties, myDaoRegistry, () -> mock(IHapiTransactionService.class)));
+		assertTrue(register(enabled()));
 
 		verify(myServer).registerInterceptor(any(BalpAuditCaptureInterceptor.class));
+	}
+
+	@Test
+	void registersNothingOnAServerThatIsNotR4() {
+		when(myServer.getFhirContext()).thenReturn(FhirContext.forR5Cached());
+
+		assertFalse(register(enabled()));
+
+		verify(myServer, never()).registerInterceptor(any());
+	}
+
+	@Test
+	void registersNothingInPatientIdPartitioningMode() {
+		when(myServer.getFhirContext()).thenReturn(FhirContext.forR4Cached());
+		AppProperties appProperties = enabled();
+		AppProperties.Partitioning partitioning = new AppProperties.Partitioning();
+		partitioning.setPatient_id_partitioning_mode(true);
+		appProperties.setPartitioning(partitioning);
+
+		assertFalse(register(appProperties));
+
+		verify(myServer, never()).registerInterceptor(any());
+	}
+
+	private boolean register(AppProperties theAppProperties) {
+		return BalpAuditRegistration.registerIfEnabled(
+				myServer, theAppProperties, myDaoRegistry, () -> mock(IHapiTransactionService.class));
+	}
+
+	private static AppProperties enabled() {
+		AppProperties appProperties = new AppProperties();
+		appProperties.getBalp().setEnabled(true);
+		return appProperties;
 	}
 }

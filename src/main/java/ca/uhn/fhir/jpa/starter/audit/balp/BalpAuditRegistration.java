@@ -2,6 +2,10 @@ package ca.uhn.fhir.jpa.starter.audit.balp;
 
 import java.util.function.Supplier;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.starter.AppProperties;
@@ -9,6 +13,8 @@ import ca.uhn.fhir.rest.server.RestfulServer;
 import ca.uhn.fhir.storage.interceptor.balp.BalpAuditCaptureInterceptor;
 
 public final class BalpAuditRegistration {
+
+	private static final Logger ourLog = LoggerFactory.getLogger(BalpAuditRegistration.class);
 
 	private BalpAuditRegistration() {}
 
@@ -19,6 +25,10 @@ public final class BalpAuditRegistration {
 	 * hooks expect a servlet request, and the sink's own writes, which use a system request, then never
 	 * reach it.
 	 *
+	 * <p>Capture is refused on a server that is not R4, because HAPI builds BALP events as R4 resources,
+	 * and in patient-id partitioning mode, because the sink places each event by the request's tenant
+	 * and a request in that mode has none.
+	 *
 	 * @return whether the interceptor was registered
 	 */
 	public static boolean registerIfEnabled(
@@ -27,6 +37,16 @@ public final class BalpAuditRegistration {
 			DaoRegistry theDaoRegistry,
 			Supplier<IHapiTransactionService> theTransactionService) {
 		if (!Boolean.TRUE.equals(theAppProperties.getBalp().getEnabled())) {
+			return false;
+		}
+		FhirVersionEnum version = theServer.getFhirContext().getVersion().getVersion();
+		if (version != FhirVersionEnum.R4) {
+			ourLog.error("BALP capture is not registered: it supports only R4, and this server is {}", version);
+			return false;
+		}
+		AppProperties.Partitioning partitioning = theAppProperties.getPartitioning();
+		if (partitioning != null && Boolean.TRUE.equals(partitioning.getPatient_id_partitioning_mode())) {
+			ourLog.error("BALP capture is not registered: it does not support patient-id partitioning mode");
 			return false;
 		}
 		ElimuBalpAuditEventSink sink = new ElimuBalpAuditEventSink(theDaoRegistry, theTransactionService.get());

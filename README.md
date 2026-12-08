@@ -385,7 +385,7 @@ or
 
 Set `hapi.fhir.balp.enabled` (environment variable `BALP_ENABLED`) to `true` to record an IHE
 [BALP](https://profiles.ihe.net/ITI/BALP/) `AuditEvent` for each read, search, create, update and
-delete. It is off by default. Each event is stored through the `AuditEvent` DAO in the partition of the
+delete. It is off by default. It supports only R4 servers that are not in patient-id partitioning mode; on any other server it logs an error and records nothing. Each event is stored through the `AuditEvent` DAO in the partition of the
 request it audits, after that request's transaction commits. Requests on `AuditEvent` itself are not
 audited, and the search URL is removed from query events. A failure to store an event is logged at
 ERROR and never fails the client's request.
