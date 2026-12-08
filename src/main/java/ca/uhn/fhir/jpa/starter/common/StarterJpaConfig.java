@@ -9,7 +9,6 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
-import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.jpa.api.IDaoRegistry;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.config.ThreadPoolFactoryConfig;
@@ -100,7 +99,6 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
-import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.web.cors.CorsConfiguration;
 
 import java.util.Arrays;
@@ -486,9 +484,7 @@ public class StarterJpaConfig {
 				fhirServer,
 				appProperties,
 				daoRegistry,
-				() -> appContext.getBean(IHapiTransactionService.class),
-				() -> appContext.getBean(IInterceptorService.class),
-				() -> SharedEntityManagerCreator.createSharedEntityManager(appContext.getBean(EntityManagerFactory.class)));
+				() -> appContext.getBean(IHapiTransactionService.class));
 
 		// Support for SMART on FHIR launchers
 		fhirServer.registerInterceptor(new SmartWellKnownInterceptor(appProperties));

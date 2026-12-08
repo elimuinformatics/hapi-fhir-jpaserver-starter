@@ -388,8 +388,13 @@ Set `hapi.fhir.balp.enabled` (environment variable `BALP_ENABLED`) to `true` to 
 delete. It is off by default. Each event is stored through the `AuditEvent` DAO in the partition of the
 request it audits, after that request's transaction commits. Requests on `AuditEvent` itself are not
 audited, and the search URL is removed from query events. A failure to store an event is logged at
-ERROR and never fails the client's request. A reference from an `AuditEvent` does not block deleting the
-resource it points to; a reference from any other resource still does.
+ERROR and never fails the client's request.
+
+The server must have `fhir-data`'s `AuditEvent` SearchParameters loaded in the `DEFAULT` partition
+before this is enabled. They retire the built-in `entity`, `agent` and `patient` parameters, so an
+event's references are stored as text rather than as links. Without them, an audited resource cannot
+be deleted (409), the event for a delete is rejected (HAPI-1096), and `_cascade=delete` removes audit
+events. Search events by reference with `entity-reference:exact` or `agent-reference:exact`.
 
 `_history` reads and extended operations such as `$everything` are not captured. A deployment that
 replaces `application.yaml` with `--spring.config.location` must add the property to its own file.

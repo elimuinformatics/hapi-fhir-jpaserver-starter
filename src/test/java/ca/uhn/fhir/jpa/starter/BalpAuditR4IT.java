@@ -22,22 +22,26 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CodeType;
-
+import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.SearchParameter;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -54,14 +58,17 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.rest.api.CacheControlDirective;
+import ca.uhn.fhir.rest.api.DeleteCascadeModeEnum;
 import ca.uhn.fhir.rest.api.MethodOutcome;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
 import ca.uhn.fhir.rest.client.api.ServerValidationModeEnum;
 import ca.uhn.fhir.rest.client.interceptor.UrlTenantSelectionInterceptor;
+import ca.uhn.fhir.rest.gclient.StringClientParam;
 import ca.uhn.fhir.rest.server.exceptions.BaseServerResponseException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceVersionConflictException;
 import ca.uhn.fhir.rest.server.provider.ProviderConstants;
+import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 
 /**
  * BALP capture on a partitioned server: each RESTful data access leaves one AuditEvent in the
@@ -80,7 +87,8 @@ import ca.uhn.fhir.rest.server.provider.ProviderConstants;
   "hapi.fhir.oauth.user_role=user-role",
   "hapi.fhir.oauth.admin_role=admin-role",
   "hapi.fhir.oauth.audit_role=audit-api-role",
-  "hapi.fhir.balp.enabled=true"
+  "hapi.fhir.balp.enabled=true",
+  "hapi.fhir.allow_cascading_deletes=true"
 })
 class BalpAuditR4IT {
 
@@ -93,9 +101,13 @@ class BalpAuditR4IT {
   private static RSAPublicKey ourPublicKey;
   private static RSAPrivateKey ourPrivateKey;
   private static String ourJwksUrl;
+  private static boolean ourSearchParametersLoaded;
 
   @SpyBean
   private DaoRegistry myDaoRegistry;
+
+  @Autowired
+  private ISearchParamRegistry mySearchParamRegistry;
 
   @LocalServerPort
   private int port;
@@ -132,6 +144,7 @@ class BalpAuditR4IT {
     myAuditToken = tokenForRoles(List.of("audit-api-role"));
     ensureTenantExists(1, TENANT_A);
     ensureTenantExists(2, TENANT_B);
+    loadAuditEventSearchParameters();
 
     myTenantInterceptor.setTenantId(TENANT_A);
     myPatientId = myClient.create().resource(new Patient().setActive(true))
@@ -177,10 +190,14 @@ class BalpAuditR4IT {
 
   @Test
   void delete_recordsOneEventInTheRequestPartition() {
-    IIdType id = createObservation();
-    assertOneEventInTenantA("delete", () -> myClient.delete().resourceById(id.toUnqualifiedVersionless())
+    IIdType id = createObservation().toUnqualifiedVersionless();
+    assertOneEventInTenantA("delete", () -> myClient.delete().resourceById(id)
       .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
       .execute());
+
+    List<AuditEvent> events = auditEventsByEntityReference(id.getValue());
+    assertTrue(events.stream().anyMatch(e -> "delete".equals(e.getSubtypeFirstRep().getCode())),
+      "the delete event is found by entity-reference:exact");
   }
 
   @Test
@@ -198,9 +215,32 @@ class BalpAuditR4IT {
   }
 
   @Test
+  void aCascadingDelete_keepsEveryAuditEvent() {
+    IIdType patient = createPatient();
+    readPatient(patient);
+    myTenantInterceptor.setTenantId(TENANT_A);
+    Observation observation = observation();
+    observation.setSubject(new Reference(patient));
+    myClient.create().resource(observation)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+    Set<String> before = auditEventIds(TENANT_A);
+
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.delete().resourceById(patient)
+      .cascade(DeleteCascadeModeEnum.DELETE)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    Set<String> after = auditEventIds(TENANT_A);
+    assertTrue(after.containsAll(before), "the cascade removed no audit event");
+    assertTrue(after.size() > before.size(), "the cascade was audited");
+  }
+
+  @Test
   void deletingAPatientStillReferencedByAnotherResource_isRefused() {
-    // Audit references to the patient exist before the Observation's, so HAPI's first conflict
-    // lookup finds an AuditEvent link and the Observation link has to be found by the hook.
+    // The patient is audited before the Observation references it, so the refusal has to come from
+    // the Observation and not from an AuditEvent.
     IIdType patient = createPatient();
     readPatient(patient);
     myTenantInterceptor.setTenantId(TENANT_A);
@@ -325,6 +365,85 @@ class BalpAuditR4IT {
       .execute();
     assertFalse(result.getLink(Bundle.LINK_NEXT) != null, "more events than one page holds");
     return result.getEntry().size();
+  }
+
+  private Set<String> auditEventIds(String theTenant) {
+    myTenantInterceptor.setTenantId(theTenant);
+    Bundle result = myClient.search().forResource(AuditEvent.class)
+      .elementsSubset("id")
+      .count(200)
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute();
+    assertFalse(result.getLink(Bundle.LINK_NEXT) != null, "more events than one page holds");
+    return result.getEntry().stream()
+      .map(e -> e.getResource().getIdElement().getIdPart())
+      .collect(Collectors.toSet());
+  }
+
+  private List<AuditEvent> auditEventsByEntityReference(String theReference) {
+    myTenantInterceptor.setTenantId(TENANT_A);
+    Bundle result = myClient.search().forResource(AuditEvent.class)
+      .where(new StringClientParam("entity-reference").matchesExactly().value(theReference))
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute();
+    return result.getEntry().stream().map(e -> (AuditEvent) e.getResource()).collect(Collectors.toList());
+  }
+
+  /**
+   * The SearchParameters fhir-data loads into DEFAULT: the built-in AuditEvent reference parameters
+   * retired, so audit references are not stored as links, and string parameters to search them by.
+   * They are loaded before any event is written, so no event in this database is indexed as a link.
+   */
+  private void loadAuditEventSearchParameters() {
+    if (ourSearchParametersLoaded) {
+      return;
+    }
+    List<SearchParameter> parameters = List.of(
+      retired("auditevent-entity", "entity", "AuditEvent.entity.what"),
+      retired("auditevent-agent", "agent", "AuditEvent.agent.who"),
+      retired("auditevent-patient", "patient",
+        "AuditEvent.agent.who.where(resolve() is Patient) | AuditEvent.entity.what.where(resolve() is Patient)"),
+      stringParameter("auditevent-entity-reference", "entity-reference", "AuditEvent.entity.what.reference"),
+      stringParameter("auditevent-agent-reference", "agent-reference", "AuditEvent.agent.who.reference"));
+    myTenantInterceptor.setTenantId("DEFAULT");
+    for (SearchParameter parameter : parameters) {
+      myClient.update().resource(parameter)
+        .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+        .execute();
+    }
+    mySearchParamRegistry.forceRefresh();
+    ourSearchParametersLoaded = true;
+  }
+
+  private static SearchParameter retired(String theId, String theCode, String theExpression) {
+    SearchParameter parameter = searchParameter(theId, theCode, theExpression, Enumerations.SearchParamType.REFERENCE);
+    parameter.setStatus(Enumerations.PublicationStatus.RETIRED);
+    return parameter;
+  }
+
+  private static SearchParameter stringParameter(String theId, String theCode, String theExpression) {
+    SearchParameter parameter = searchParameter(theId, theCode, theExpression, Enumerations.SearchParamType.STRING);
+    parameter.setStatus(Enumerations.PublicationStatus.ACTIVE);
+    return parameter;
+  }
+
+  private static SearchParameter searchParameter(
+    String theId, String theCode, String theExpression, Enumerations.SearchParamType theType) {
+    SearchParameter parameter = new SearchParameter();
+    parameter.setId("SearchParameter/" + theId);
+    parameter.setUrl("https://elimu.io/fhir/SearchParameter/" + theId);
+    parameter.setName(theId);
+    parameter.setCode(theCode);
+    parameter.addBase("AuditEvent");
+    parameter.setType(theType);
+    parameter.setExpression(theExpression);
+    parameter.setXpathUsage(SearchParameter.XPathUsageType.NORMAL);
+    parameter.setDescription(theCode + " on AuditEvent");
+    return parameter;
   }
 
   private AuditEvent latestAuditEventInTenantA() {
