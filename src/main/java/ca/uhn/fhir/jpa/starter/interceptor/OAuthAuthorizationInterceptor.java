@@ -3,6 +3,7 @@ package ca.uhn.fhir.jpa.starter.interceptor;
 import java.security.GeneralSecurityException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.Bundle;
@@ -35,6 +36,14 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 	private static final String AUDIT_EVENT_RESOURCE = "AuditEvent";
 	private static final String SUBSCRIPTION_RESOURCE = "Subscription";
 	private static final String SEARCH_PATH_SUFFIX = "/_search";
+	// The parameters audit-api sends when it looks up the Sapphire Patient behind an audited event, plus
+	// the format ones. Matched exactly, so modifiers, chains, _has and _include/_revinclude are refused:
+	// with them a search on Patient would reveal which patients have other resources the audit role
+	// cannot read.
+	private static final Set<String> AUDIT_PATIENT_SEARCH_PARAMS =
+		Set.of("_id", "identifier", "_elements", "_count", Constants.PARAM_FORMAT, Constants.PARAM_PRETTY);
+	private static final Set<RestOperationTypeEnum> AUDIT_PATIENT_OPERATIONS =
+		Set.of(RestOperationTypeEnum.READ, RestOperationTypeEnum.SEARCH_TYPE);
 
 	private final AppProperties config;
 
@@ -102,7 +111,8 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 			// Admin and user roles can access resources other than AuditEvent and Subscription, but only
 			// admin may DELETE. If a patient claim exists, both roles are still constrained to the patient
-			// compartment.
+			// compartment. The audit role can also read and search Patient, and nothing else outside
+			// AuditEvent.
 			if (theRequest.getRequestType() == RequestTypeEnum.DELETE
 					&& !clientRoles.contains(getOAuthAdminRole())) {
 				logger.warn("Authorization failure - token doesn't have the admin role required for delete");
@@ -127,6 +137,10 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 					logger.debug("Patient claim specified in in authorization token; will use patient compartment rules");
 					return authorizedInPatientCompartmentRule(theRequest, patientId);
 				}
+			}
+
+			if (hasAuditRole(clientRoles) && PATIENT_RESOURCE.equals(theRequest.getResourceName())) {
+				return authorizeAuditPatientRequest(theRequest);
 			}
 
 			logger.warn("Authorization failure - token doesn't have the required client roles");
@@ -180,6 +194,36 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 		logger.warn("Authorization failure - disallowed AuditEvent request type: {}", requestType);
 		return unauthorizedRule();
+	}
+
+	// audit-api looks up the Sapphire Patient for each audited event, by _id or by its fhir-resource-id
+	// identifier, to record both of the patient's identities. The checks here limit which requests the
+	// role may make; the rule list is a second layer, because HAPI checks every resource in the response
+	// against it, so a request that would return any other type is refused.
+	private List<IAuthRule> authorizeAuditPatientRequest(RequestDetails theRequest) {
+		RestOperationTypeEnum operation = theRequest.getRestOperationType();
+		if (!AUDIT_PATIENT_OPERATIONS.contains(operation)) {
+			logger.warn("Authorization failure - the audit role may only read or search Patient, not {}", operation);
+			return unauthorizedRule();
+		}
+
+		Map<String, String[]> parameters = theRequest.getParameters();
+		if (parameters != null) {
+			for (String name : parameters.keySet()) {
+				if (!AUDIT_PATIENT_SEARCH_PARAMS.contains(name)) {
+					logger.warn("Authorization failure - the audit role may not use the Patient search parameter {}", name);
+					return unauthorizedRule();
+				}
+			}
+		}
+		return auditPatientReadRule();
+	}
+
+	private List<IAuthRule> auditPatientReadRule() {
+		return new RuleBuilder()
+			.allow().read().resourcesOfType(PATIENT_RESOURCE).withAnyId().andThen()
+			.denyAll()
+			.build();
 	}
 
 	// Admin on every request type, not just the reads. channel.header carries the shared secret that

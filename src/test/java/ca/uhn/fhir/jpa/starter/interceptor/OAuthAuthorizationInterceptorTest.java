@@ -1004,6 +1004,154 @@ class OAuthAuthorizationInterceptorTest {
 		}
 	}
 
+	@Test
+	void buildRuleList_patientRead_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.READ, "Patient/123", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchById_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {"123,456"}, "_elements", new String[] {"identifier"}, "_count", new String[] {"2"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchByIdentifier_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"urn:ehr|abc"}, "_elements", new String[] {"identifier"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientPostSearch_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.POST, RestOperationTypeEnum.SEARCH_TYPE, "Patient/_search",
+			Map.of("identifier", new String[] {"urn:ehr|abc"}, "_format", new String[] {"json"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithHas_auditRole_isUnauthorized() {
+		assertAuditRolePatientSearchIsUnauthorized("_has:Observation:patient:code");
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithChain_auditRole_isUnauthorized() {
+		assertAuditRolePatientSearchIsUnauthorized("general-practitioner.name");
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithRevinclude_auditRole_isUnauthorized() {
+		assertAuditRolePatientSearchIsUnauthorized("_revinclude");
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithInclude_auditRole_isUnauthorized() {
+		assertAuditRolePatientSearchIsUnauthorized("_include");
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithModifier_auditRole_isUnauthorized() {
+		assertAuditRolePatientSearchIsUnauthorized("identifier:missing");
+	}
+
+	@Test
+	void buildRuleList_patientHistory_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.HISTORY_INSTANCE, "Patient/123/_history", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientVread_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.VREAD, "Patient/123/_history/1", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientEverything_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.EXTENDED_OPERATION_INSTANCE, "Patient/123/$everything", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientCreate_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.POST, RestOperationTypeEnum.CREATE, "Patient", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientUpdate_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.PUT, RestOperationTypeEnum.UPDATE, "Patient/123", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientPatch_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.PATCH, RestOperationTypeEnum.PATCH, "Patient/123", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientDelete_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.DELETE, RestOperationTypeEnum.DELETE, "Patient/123", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearch_auditRoleUnconfigured_isUnauthorized() {
+		myAppProperties.getOauth().setAudit_role(null);
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {"123"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_transaction_auditRoleWithOnlyPatientRead_isUnauthorized() {
+		Bundle bundle = new Bundle().setType(Bundle.BundleType.TRANSACTION);
+		addEntry(bundle, Bundle.HTTPVerb.GET, "Patient/123", null);
+		assertAuditRoleTransactionIsUnauthorized(bundle);
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithHas_auditAndUserRoles_allowsAll() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_has:Observation:patient:code", new String[] {"1234-5"}));
+		assertRolesGetRules(List.of("audit-api-role", "user-role"), allowAllRules());
+	}
+
+	private void givenPatientRequest(RequestTypeEnum requestType, RestOperationTypeEnum operation, String path,
+			Map<String, String[]> parameters) {
+		when(myRequestDetails.getResourceName()).thenReturn("Patient");
+		when(myRequestDetails.getRequestType()).thenReturn(requestType);
+		when(myRequestDetails.getRequestPath()).thenReturn(path);
+		when(myRequestDetails.getRestOperationType()).thenReturn(operation);
+		when(myRequestDetails.getParameters()).thenReturn(parameters);
+	}
+
+	private void assertAuditRolePatientSearchIsUnauthorized(String parameter) {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {"123"}, parameter, new String[] {"x"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	private void assertRolesGetRules(List<String> roles, List<IAuthRule> expected) {
+		try (MockedStatic<OAuth2Helper> helperMock = mockStatic(OAuth2Helper.class);
+			 MockedStatic<JWT> jwtMock = mockStatic(JWT.class)) {
+			givenVerifiedTokenWithRoles(helperMock, jwtMock, roles);
+
+			List<IAuthRule> rules = myInterceptor.buildRuleList(myRequestDetails);
+			assertRuleListMatches(rules, expected);
+		}
+	}
+
+	private List<IAuthRule> auditPatientReadRules() {
+		return new RuleBuilder()
+			.allow().read().resourcesOfType("Patient").withAnyId().andThen()
+			.denyAll()
+			.build();
+	}
+
 	private void givenTransactionRequest() {
 		Bundle bundle = new Bundle().setType(Bundle.BundleType.TRANSACTION);
 		addEntry(bundle, Bundle.HTTPVerb.POST, "AuditEvent", new AuditEvent());
