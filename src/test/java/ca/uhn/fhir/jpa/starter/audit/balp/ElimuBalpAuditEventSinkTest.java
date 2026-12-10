@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 import org.hl7.fhir.r4.model.AuditEvent;
@@ -31,6 +32,8 @@ import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService.IExecutionBuilder;
+import ca.uhn.fhir.jpa.starter.identity.ActingIdentity;
+import ca.uhn.fhir.jpa.starter.identity.ActingIdentityResolver;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
@@ -39,6 +42,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.auth0.jwt.JWT;
+import com.auth0.jwt.algorithms.Algorithm;
+import com.auth0.jwt.interfaces.DecodedJWT;
 
 class ElimuBalpAuditEventSinkTest {
 
@@ -198,10 +204,28 @@ class ElimuBalpAuditEventSinkTest {
 	}
 
 	@Test
-	void referencesResourcesRelativeToTheServer() {
-		IdType id = new IdType("http://localhost:8080/fhir/TENANT-A", "Patient", "123", "4");
+	void referencesResourcesAbsolutelyWithoutTheVersion() {
+		RequestDetails request = mock(RequestDetails.class);
+		when(request.getFhirServerBase()).thenReturn("https://fhir.example/baseR4/TENANT-A");
+		IdType id = new IdType("Patient", "123", "4");
 
-		assertEquals("Patient/123", myContextServices.massageResourceIdForStorage(request("Patient", TENANT), null, id));
+		assertEquals("https://fhir.example/baseR4/TENANT-A/Patient/123",
+				myContextServices.massageResourceIdForStorage(request, null, id));
+	}
+
+	@Test
+	void referencesThePatientAgentAbsolutely() {
+		DecodedJWT token = JWT.decode(JWT.create()
+				.withClaim("azp", "engage")
+				.withClaim("patient", "456")
+				.sign(Algorithm.none()));
+		RequestDetails request = mock(RequestDetails.class);
+		when(request.getFhirServerBase()).thenReturn("https://fhir.example/baseR4/TENANT-A");
+		when(request.getUserData()).thenReturn(Map.of(
+				ActingIdentity.USER_DATA_KEY, ActingIdentityResolver.resolve(token, null, List.of())));
+
+		assertEquals("https://fhir.example/baseR4/TENANT-A/Patient/456",
+				myContextServices.getAgentUserWho(request).getReference());
 	}
 
 	/** Mimics BalpAuditCaptureInterceptor: the client agent is resolved, then the event is recorded. */

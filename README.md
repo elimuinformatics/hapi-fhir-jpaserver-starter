@@ -390,11 +390,13 @@ request it audits, after that request's transaction commits. Requests on `AuditE
 audited, and the search URL is removed from query events. A failure to store an event is logged at
 ERROR and never fails the client's request.
 
-The server must have `fhir-data`'s `AuditEvent` SearchParameters loaded in the `DEFAULT` partition
-before this is enabled. They retire the built-in `entity`, `agent` and `patient` parameters, so an
-event's references are stored as text rather than as links. Without them, an audited resource cannot
-be deleted (409), the event for a delete is rejected (HAPI-1096), and `_cascade=delete` removes audit
-events. Search events by reference with `entity-reference:exact` or `agent-reference:exact`.
+Each event references resources by the request's absolute base without a version, such as
+`https://fhir-r4.elimuinformatics.com/baseR4/<TENANT>/Patient/123`. The server needs
+`allow_external_references: true`, and HAPI then stores these references as URLs rather than as links,
+so an audited resource deletes normally and the delete event is stored. Do not add the server's own
+address to `local_base_urls`: the references would become links again, deleting an audited resource
+would return 409, and the delete event would be rejected with HAPI-1096. Search events with the full
+absolute reference, for example `entity=<base>/Patient/123`.
 
 `_history` reads and extended operations such as `$everything` are not captured. A deployment that
 replaces `application.yaml` with `--spring.config.location` must add the property to its own file.
