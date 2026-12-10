@@ -42,7 +42,7 @@ This guide defines how to add `AuditEvent` support in this fork of `hapi-fhir-jp
   - `user_role`, `audit_role` and `admin_role` can create `AuditEvent`.
   - `audit_role` can also post a transaction `Bundle` whose entries are all `AuditEvent` creates, so a producer can store several events atomically. A transaction from that role with any other entry is rejected and nothing in it is stored.
   - `admin_role` and `audit_role` can read/search/history `AuditEvent`.
-  - `audit_role` can also read `Patient` and search it with `_id`, `identifier`, `_elements` and `_count` only, so audit-api can record both the Sapphire and the EHR identity of an audited patient. History, operations, any other search parameter and every write to `Patient` are rejected, as is any other resource type outside `AuditEvent`.
+  - `audit_role` can also read `Patient` and search it with `_id`, `identifier`, `_elements`, `_count`, `_format` and `_pretty` only, so audit-api can record both the Sapphire and the EHR identity of an audited patient. A search must filter by `_id` or `identifier`. History, operations, any other search parameter and every write to `Patient` are rejected, as is any other resource type outside `AuditEvent`, and a token with a `patient` claim gets none of this access.
   - Deny external `PUT/PATCH/DELETE` on `AuditEvent`.
 - **Stability constraints:**
   - Prevent recursion (audit-on-audit loops).

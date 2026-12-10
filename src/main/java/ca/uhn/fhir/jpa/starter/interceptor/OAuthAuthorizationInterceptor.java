@@ -36,6 +36,9 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 	private static final String AUDIT_EVENT_RESOURCE = "AuditEvent";
 	private static final String SUBSCRIPTION_RESOURCE = "Subscription";
 	private static final String SEARCH_PATH_SUFFIX = "/_search";
+	private static final String PATIENT_CLAIM = "patient";
+	// A Patient search by the audit role must name the patients it wants with one of these.
+	private static final Set<String> AUDIT_PATIENT_FILTER_PARAMS = Set.of("_id", "identifier");
 	// The parameters audit-api sends when it looks up the Sapphire Patient behind an audited event, plus
 	// the format ones. Matched exactly, so modifiers, chains, _has and _include/_revinclude are refused:
 	// with them a search on Patient would reveal which patients have other resources the audit role
@@ -129,7 +132,7 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 			if (clientRoles.contains(getOAuthAdminRole()) || clientRoles.contains(getOAuthUserRole())) {
 
-				String patientId = OAuth2Helper.getClaimAsString(jwt, "patient");
+				String patientId = OAuth2Helper.getClaimAsString(jwt, PATIENT_CLAIM);
 				if (Strings.isNullOrEmpty(patientId)) {
 					logger.debug("No patient claim specified in authorization token");
 					return authorizedRule();
@@ -140,7 +143,7 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 			}
 
 			if (hasAuditRole(clientRoles) && PATIENT_RESOURCE.equals(theRequest.getResourceName())) {
-				return authorizeAuditPatientRequest(theRequest);
+				return authorizeAuditPatientRequest(theRequest, jwt);
 			}
 
 			logger.warn("Authorization failure - token doesn't have the required client roles");
@@ -200,7 +203,14 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 	// identifier, to record both of the patient's identities. The checks here limit which requests the
 	// role may make; the rule list is a second layer, because HAPI checks every resource in the response
 	// against it, so a request that would return any other type is refused.
-	private List<IAuthRule> authorizeAuditPatientRequest(RequestDetails theRequest) {
+	private List<IAuthRule> authorizeAuditPatientRequest(RequestDetails theRequest, DecodedJWT jwt) {
+		// The user and admin branch confines a token with a patient claim to that patient's compartment;
+		// this branch would let it read every Patient, so it refuses such a token instead.
+		if (!Strings.isNullOrEmpty(OAuth2Helper.getClaimAsString(jwt, PATIENT_CLAIM))) {
+			logger.warn("Authorization failure - the audit role may not read Patient with a patient claim");
+			return unauthorizedRule();
+		}
+
 		RestOperationTypeEnum operation = theRequest.getRestOperationType();
 		if (!AUDIT_PATIENT_OPERATIONS.contains(operation)) {
 			logger.warn("Authorization failure - the audit role may only read or search Patient, not {}", operation);
@@ -216,7 +226,33 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 				}
 			}
 		}
+
+		// Without a filter, a search such as Patient?_count=200&_elements=identifier would list the
+		// identifiers of every patient on the server.
+		if (operation == RestOperationTypeEnum.SEARCH_TYPE && !hasAuditPatientFilter(parameters)) {
+			logger.warn("Authorization failure - an audit role Patient search must filter by _id or identifier");
+			return unauthorizedRule();
+		}
 		return auditPatientReadRule();
+	}
+
+	// A value made only of separators, such as "," or "|", names no patient.
+	private static boolean hasAuditPatientFilter(Map<String, String[]> parameters) {
+		if (parameters == null) {
+			return false;
+		}
+		for (String name : AUDIT_PATIENT_FILTER_PARAMS) {
+			String[] values = parameters.get(name);
+			if (values == null) {
+				continue;
+			}
+			for (String value : values) {
+				if (value != null && !value.replaceAll("[,|\\s]", "").isEmpty()) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private List<IAuthRule> auditPatientReadRule() {

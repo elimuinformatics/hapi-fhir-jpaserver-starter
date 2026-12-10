@@ -504,6 +504,29 @@ class OAuthMultitenantServerR4IT {
   }
 
   @Test
+  void patient_searchWithoutFilterDenied_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    createEhrLinkedPatient(UUID.randomUUID().toString());
+
+    assertForbidden(() -> searchPatients(
+      Map.of("_count", List.of("200"), "_elements", List.of("identifier")), myAuditToken));
+  }
+
+  @Test
+  void patient_readDenied_forAuditRoleWithPatientClaim() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+    String token = tokenForRoles(List.of("audit-api-role"), patientId);
+
+    assertForbidden(() -> ourClient
+      .read()
+      .resource(Patient.class)
+      .withId(patientId)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(token))
+      .execute());
+  }
+
+  @Test
   void observation_readAndSearchDenied_forAuditRole() {
     ourTenantInterceptor.setTenantId(TENANT_A);
     String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
@@ -902,18 +925,25 @@ class OAuthMultitenantServerR4IT {
   }
 
   private static String tokenForRoles(List<String> roles) {
+    return tokenForRoles(roles, null);
+  }
+
+  private static String tokenForRoles(List<String> roles, String patientClaim) {
     Algorithm algorithm = Algorithm.RSA256(ourPublicKey, ourPrivateKey);
     Map<String, Object> resourceAccess = Map.of(
       CLIENT_ID, Map.of("roles", roles)
     );
-    return JWT.create()
+    com.auth0.jwt.JWTCreator.Builder builder = JWT.create()
       .withKeyId(KEY_ID)
       .withIssuer("http://test-issuer")
       .withSubject("test-subject")
       .withIssuedAt(Date.from(Instant.now()))
       .withExpiresAt(Date.from(Instant.now().plusSeconds(3600)))
-      .withClaim("resource_access", resourceAccess)
-      .sign(algorithm);
+      .withClaim("resource_access", resourceAccess);
+    if (patientClaim != null) {
+      builder.withClaim("patient", patientClaim);
+    }
+    return builder.sign(algorithm);
   }
 
   private static String bearer(String token) {

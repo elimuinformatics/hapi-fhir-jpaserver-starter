@@ -1120,6 +1120,61 @@ class OAuthAuthorizationInterceptorTest {
 		assertRolesGetRules(List.of("audit-api-role", "user-role"), allowAllRules());
 	}
 
+	@Test
+	void buildRuleList_patientSearchWithoutFilter_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_count", new String[] {"200"}, "_elements", new String[] {"identifier"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithNoParameters_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient", Map.of());
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithBlankId_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {""}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithSeparatorOnlyId_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {" , "}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithSeparatorOnlyIdentifier_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"|"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchByIdentifierValueOnly_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"abc"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientRead_auditRoleWithPatientClaim_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.READ, "Patient/123", Map.of());
+
+		try (MockedStatic<OAuth2Helper> helperMock = mockStatic(OAuth2Helper.class);
+			 MockedStatic<JWT> jwtMock = mockStatic(JWT.class)) {
+			givenVerifiedTokenWithRoles(helperMock, jwtMock, List.of("audit-api-role"));
+			helperMock.when(() -> OAuth2Helper.getClaimAsString(myDecodedJwt, "patient")).thenReturn("456");
+
+			List<IAuthRule> rules = myInterceptor.buildRuleList(myRequestDetails);
+			assertRuleListMatches(rules, unauthorizedRules());
+		}
+	}
+
 	private void givenPatientRequest(RequestTypeEnum requestType, RestOperationTypeEnum operation, String path,
 			Map<String, String[]> parameters) {
 		when(myRequestDetails.getResourceName()).thenReturn("Patient");
