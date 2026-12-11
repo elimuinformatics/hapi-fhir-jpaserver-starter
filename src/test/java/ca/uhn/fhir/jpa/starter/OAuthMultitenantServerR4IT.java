@@ -510,6 +510,8 @@ class OAuthMultitenantServerR4IT {
 
     assertForbidden(() -> searchPatients(
       Map.of("_count", List.of("200"), "_elements", List.of("identifier")), myAuditToken));
+    assertForbidden(() -> searchPatients(
+      Map.of("identifier", List.of(EHR_PATIENT_SYSTEM + "|"), "_elements", List.of("identifier")), myAuditToken));
   }
 
   @Test

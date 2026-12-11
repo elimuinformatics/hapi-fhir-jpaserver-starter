@@ -1155,6 +1155,48 @@ class OAuthAuthorizationInterceptorTest {
 	}
 
 	@Test
+	void buildRuleList_patientSearchWithSystemOnlyIdentifier_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"https://elimu.io/systems/patients|"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithOneSystemOnlyIdentifierToken_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"urn:ehr|abc,urn:ehr|"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithOneEmptyIdToken_auditRole_isUnauthorized() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("_id", new String[] {"123,"}));
+		assertRolesGetRules(List.of("audit-api-role"), unauthorizedRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchByIdentifierWithEmptySystem_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"|abc"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchByIdentifierWithEscapedComma_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"urn:ehr|a\\,b"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
+	void buildRuleList_patientSearchWithSystemOnlyIdentifierAndedWithFullOne_auditRole_allowsPatientReadOnly() {
+		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
+			Map.of("identifier", new String[] {"urn:ehr|", "urn:ehr|abc"}));
+		assertRolesGetRules(List.of("audit-api-role"), auditPatientReadRules());
+	}
+
+	@Test
 	void buildRuleList_patientSearchByIdentifierValueOnly_auditRole_allowsPatientReadOnly() {
 		givenPatientRequest(RequestTypeEnum.GET, RestOperationTypeEnum.SEARCH_TYPE, "Patient",
 			Map.of("identifier", new String[] {"abc"}));

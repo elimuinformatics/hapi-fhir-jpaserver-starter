@@ -1,6 +1,7 @@
 package ca.uhn.fhir.jpa.starter.interceptor;
 
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,7 +39,9 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 	private static final String SEARCH_PATH_SUFFIX = "/_search";
 	private static final String PATIENT_CLAIM = "patient";
 	// A Patient search by the audit role must name the patients it wants with one of these.
-	private static final Set<String> AUDIT_PATIENT_FILTER_PARAMS = Set.of("_id", "identifier");
+	private static final String ID_PARAM = "_id";
+	private static final String IDENTIFIER_PARAM = "identifier";
+	private static final Set<String> AUDIT_PATIENT_FILTER_PARAMS = Set.of(ID_PARAM, IDENTIFIER_PARAM);
 	// The parameters audit-api sends when it looks up the Sapphire Patient behind an audited event, plus
 	// the format ones. Matched exactly, so modifiers, chains, _has and _include/_revinclude are refused:
 	// with them a search on Patient would reveal which patients have other resources the audit role
@@ -236,7 +239,7 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 		return auditPatientReadRule();
 	}
 
-	// A value made only of separators, such as "," or "|", names no patient.
+	// Repeated parameters are ANDed, so one value that names patients is enough to narrow the search.
 	private static boolean hasAuditPatientFilter(Map<String, String[]> parameters) {
 		if (parameters == null) {
 			return false;
@@ -247,12 +250,52 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 				continue;
 			}
 			for (String value : values) {
-				if (value != null && !value.replaceAll("[,|\\s]", "").isEmpty()) {
+				if (namesOnlyPatients(name, value)) {
 					return true;
 				}
 			}
 		}
 		return false;
+	}
+
+	// The comma-separated tokens of one value are ORed, so the value narrows the search only when every
+	// token does. An identifier token with nothing after its last "|", such as "system|", matches every
+	// identifier in that system.
+	private static boolean namesOnlyPatients(String name, String value) {
+		if (value == null) {
+			return false;
+		}
+		for (String token : splitOnUnescaped(value, ',')) {
+			String code = IDENTIFIER_PARAM.equals(name) ? afterLastUnescaped(token, '|') : token;
+			if (code.isBlank()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// FHIR search values escape a literal delimiter with a backslash.
+	private static List<String> splitOnUnescaped(String value, char delimiter) {
+		List<String> tokens = new ArrayList<>();
+		StringBuilder token = new StringBuilder();
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c == '\\' && i + 1 < value.length()) {
+				token.append(c).append(value.charAt(++i));
+			} else if (c == delimiter) {
+				tokens.add(token.toString());
+				token.setLength(0);
+			} else {
+				token.append(c);
+			}
+		}
+		tokens.add(token.toString());
+		return tokens;
+	}
+
+	private static String afterLastUnescaped(String token, char delimiter) {
+		List<String> parts = splitOnUnescaped(token, delimiter);
+		return parts.get(parts.size() - 1);
 	}
 
 	private List<IAuthRule> auditPatientReadRule() {
