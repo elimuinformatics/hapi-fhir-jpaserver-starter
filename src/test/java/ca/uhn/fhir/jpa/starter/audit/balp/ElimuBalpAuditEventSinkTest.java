@@ -112,7 +112,7 @@ class ElimuBalpAuditEventSinkTest {
 
 	@Test
 	void skipsEventsAboutAnAuditEventWrittenInATransactionBundle() {
-		record(request(null, TENANT), event("create", "AuditEvent/42"));
+		record(request(null, TENANT), event("create", "https://fhir.example/baseR4/TENANT-A/AuditEvent/42"));
 
 		verify(myDao, never()).create(any(), any(RequestDetails.class));
 	}

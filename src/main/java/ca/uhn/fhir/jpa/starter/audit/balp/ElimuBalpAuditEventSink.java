@@ -12,6 +12,7 @@ import ca.uhn.fhir.storage.interceptor.balp.IBalpAuditEventSink;
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.AuditEvent.AuditEventEntityComponent;
 import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.IdType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.annotation.Propagation;
@@ -109,7 +110,7 @@ public class ElimuBalpAuditEventSink implements IBalpAuditEventSink {
 		// A transaction bundle has no resource name, so also check what the event is about.
 		for (AuditEventEntityComponent entity : theAuditEvent.getEntity()) {
 			String reference = entity.getWhat().getReference();
-			if (reference != null && reference.startsWith(AUDIT_EVENT + "/")) {
+			if (reference != null && AUDIT_EVENT.equals(new IdType(reference).getResourceType())) {
 				return true;
 			}
 		}
