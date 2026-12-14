@@ -110,7 +110,7 @@ public class AppProperties {
 
 	private String server_path = "/fhir";
 	private Oauth oauth = new Oauth();
-	private Balp balp = new Balp();
+	private Audit audit = new Audit();
 	private Smart smart = new Smart();
 
 	public List<String> getCustomInterceptorClasses() {
@@ -283,12 +283,12 @@ public class AppProperties {
 		this.oauth = oauth;
 	}
 
-	public Balp getBalp() {
-		return balp;
+	public Audit getAudit() {
+		return audit;
 	}
 
-	public void setBalp(Balp balp) {
-		this.balp = balp;
+	public void setAudit(Audit audit) {
+		this.audit = audit;
 	}
 
 	public Smart getSmart() {
@@ -895,8 +895,8 @@ public class AppProperties {
     }
   }
 
-  /** IHE Basic Audit Log Patterns (BALP): record an AuditEvent for each RESTful data access. */
-  public static class Balp {
+  /** Record an AuditEvent for each RESTful data access, currently through IHE Basic Audit Log Patterns (BALP). */
+  public static class Audit {
     private Boolean enabled = false;
 
     public Boolean getEnabled() {

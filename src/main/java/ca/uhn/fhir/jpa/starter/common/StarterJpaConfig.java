@@ -44,6 +44,7 @@ import ca.uhn.fhir.jpa.provider.dstu3.JpaConformanceProviderDstu3;
 import ca.uhn.fhir.jpa.search.DatabaseBackedPagingProvider;
 import ca.uhn.fhir.jpa.search.IStaleSearchDeletingSvc;
 import ca.uhn.fhir.jpa.search.StaleSearchDeletingSvcImpl;
+import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.jpa.starter.annotations.OnCorsPresent;
 import ca.uhn.fhir.jpa.starter.annotations.OnImplementationGuidesPresent;
@@ -484,7 +485,8 @@ public class StarterJpaConfig {
 				fhirServer,
 				appProperties,
 				daoRegistry,
-				() -> appContext.getBean(IHapiTransactionService.class));
+				() -> appContext.getBean(IHapiTransactionService.class),
+				() -> appContext.getBean(ISearchCacheSvc.class));
 
 		// Support for SMART on FHIR launchers
 		fhirServer.registerInterceptor(new SmartWellKnownInterceptor(appProperties));

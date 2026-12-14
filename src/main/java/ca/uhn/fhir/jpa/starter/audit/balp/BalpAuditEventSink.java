@@ -1,11 +1,16 @@
 package ca.uhn.fhir.jpa.starter.audit.balp;
 
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.entity.Search;
+import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
+import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.storage.interceptor.balp.IBalpAuditEventSink;
@@ -25,7 +30,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <ul>
  *   <li>Events about {@code AuditEvent} itself are dropped, so reading the audit trail does not grow
- *       it, and the sink's own writes carry {@link #INTERNAL_WRITE}.
+ *       it, and the sink's own writes carry {@link #INTERNAL_WRITE}. That includes later pages of an
+ *       {@code AuditEvent} search, which are told apart by the stored search's resource type.
  *   <li>Query events lose {@code entity.description} and {@code entity.query}, which hold the raw
  *       search URL and so can hold names or birth dates.
  *   <li>The write never fails the client's request. HAPI calls the sink for creates, updates and
@@ -35,24 +41,29 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *       to another transaction until it commits.
  * </ul>
  */
-public class ElimuBalpAuditEventSink implements IBalpAuditEventSink {
+public class BalpAuditEventSink implements IBalpAuditEventSink {
 
 	/** User-data key set on the request the sink writes with. */
-	public static final String INTERNAL_WRITE = ElimuBalpAuditEventSink.class.getName() + ".internalWrite";
+	public static final String INTERNAL_WRITE = BalpAuditEventSink.class.getName() + ".internalWrite";
 
 	static final String AUDIT_EVENT = "AuditEvent";
 	private static final String OBJECT_ROLE_SYSTEM = "http://terminology.hl7.org/CodeSystem/object-role";
 	private static final String OBJECT_ROLE_QUERY = "24";
 	private static final Pattern HAPI_ERROR_CODE = Pattern.compile("^(HAPI-\\d+)");
 
-	private static final Logger ourLog = LoggerFactory.getLogger(ElimuBalpAuditEventSink.class);
+	private static final Logger ourLog = LoggerFactory.getLogger(BalpAuditEventSink.class);
 
 	private final DaoRegistry myDaoRegistry;
 	private final IHapiTransactionService myTransactionService;
+	private final ISearchCacheSvc mySearchCacheSvc;
 
-	public ElimuBalpAuditEventSink(DaoRegistry theDaoRegistry, IHapiTransactionService theTransactionService) {
+	public BalpAuditEventSink(
+			DaoRegistry theDaoRegistry,
+			IHapiTransactionService theTransactionService,
+			ISearchCacheSvc theSearchCacheSvc) {
 		myDaoRegistry = theDaoRegistry;
 		myTransactionService = theTransactionService;
+		mySearchCacheSvc = theSearchCacheSvc;
 	}
 
 	@Override
@@ -95,7 +106,7 @@ public class ElimuBalpAuditEventSink implements IBalpAuditEventSink {
 	private void persist(AuditEvent theAuditEvent, String theTenant) {
 		SystemRequestDetails request = theTenant == null
 				? new SystemRequestDetails()
-				: SystemRequestDetails.forRequestPartitionId(RequestPartitionId.fromPartitionName(theTenant));
+				: SystemRequestDetails.forRequestPartitionId(partitionOf(theTenant));
 		request.getUserData().put(INTERNAL_WRITE, Boolean.TRUE);
 		myTransactionService
 				.withRequest(request)
@@ -103,8 +114,15 @@ public class ElimuBalpAuditEventSink implements IBalpAuditEventSink {
 				.execute(() -> myDaoRegistry.getResourceDao(AuditEvent.class).create(theAuditEvent, request));
 	}
 
-	private static boolean isAboutAuditEvents(RequestDetails theRequest, AuditEvent theAuditEvent) {
+	private static RequestPartitionId partitionOf(String theTenant) {
+		return theTenant == null ? RequestPartitionId.defaultPartition() : RequestPartitionId.fromPartitionName(theTenant);
+	}
+
+	private boolean isAboutAuditEvents(RequestDetails theRequest, AuditEvent theAuditEvent) {
 		if (AUDIT_EVENT.equals(theRequest.getResourceName())) {
+			return true;
+		}
+		if (isPageOfAuditEventSearch(theRequest)) {
 			return true;
 		}
 		// A transaction bundle has no resource name, so also check what the event is about.
@@ -115,6 +133,22 @@ public class ElimuBalpAuditEventSink implements IBalpAuditEventSink {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * A {@code _getpages} request has no resource name, and its event references neither the search's
+	 * type nor the resources on the page, so the stored search is the only place its type is recorded.
+	 */
+	private boolean isPageOfAuditEventSearch(RequestDetails theRequest) {
+		if (theRequest.getRestOperationType() != RestOperationTypeEnum.GET_PAGE) {
+			return false;
+		}
+		String[] searchIds = theRequest.getParameters().get(Constants.PARAM_PAGINGACTION);
+		if (searchIds == null || searchIds.length == 0 || searchIds[0] == null || searchIds[0].isBlank()) {
+			return false;
+		}
+		Optional<Search> search = mySearchCacheSvc.fetchByUuid(searchIds[0], partitionOf(theRequest.getTenantId()));
+		return search.map(s -> AUDIT_EVENT.equals(s.getResourceType())).orElse(false);
 	}
 
 	static void stripQueryText(AuditEvent theAuditEvent) {

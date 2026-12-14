@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import ca.uhn.fhir.context.FhirVersionEnum;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.rest.server.RestfulServer;
 import ca.uhn.fhir.storage.interceptor.balp.BalpAuditCaptureInterceptor;
@@ -19,7 +20,7 @@ public final class BalpAuditRegistration {
 	private BalpAuditRegistration() {}
 
 	/**
-	 * Registers BALP capture when {@code hapi.fhir.balp.enabled} is true.
+	 * Registers BALP capture when {@code hapi.fhir.audit.enabled} is true.
 	 *
 	 * <p>The capture interceptor is registered on the server, not on the global interceptor service: its
 	 * hooks expect a servlet request, and the sink's own writes, which use a system request, then never
@@ -35,8 +36,9 @@ public final class BalpAuditRegistration {
 			RestfulServer theServer,
 			AppProperties theAppProperties,
 			DaoRegistry theDaoRegistry,
-			Supplier<IHapiTransactionService> theTransactionService) {
-		if (!Boolean.TRUE.equals(theAppProperties.getBalp().getEnabled())) {
+			Supplier<IHapiTransactionService> theTransactionService,
+			Supplier<ISearchCacheSvc> theSearchCacheSvc) {
+		if (!Boolean.TRUE.equals(theAppProperties.getAudit().getEnabled())) {
 			return false;
 		}
 		FhirVersionEnum version = theServer.getFhirContext().getVersion().getVersion();
@@ -49,8 +51,8 @@ public final class BalpAuditRegistration {
 			ourLog.error("BALP capture is not registered: it does not support patient-id partitioning mode");
 			return false;
 		}
-		ElimuBalpAuditEventSink sink = new ElimuBalpAuditEventSink(theDaoRegistry, theTransactionService.get());
-		theServer.registerInterceptor(new BalpAuditCaptureInterceptor(sink, new ElimuBalpAuditContextServices()));
+		BalpAuditEventSink sink = new BalpAuditEventSink(theDaoRegistry, theTransactionService.get(), theSearchCacheSvc.get());
+		theServer.registerInterceptor(new BalpAuditCaptureInterceptor(sink, new BalpAuditContextServices()));
 		return true;
 	}
 }

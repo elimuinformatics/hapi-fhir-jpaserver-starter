@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.starter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -89,7 +90,7 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
   "hapi.fhir.oauth.user_role=user-role",
   "hapi.fhir.oauth.admin_role=admin-role",
   "hapi.fhir.oauth.audit_role=audit-api-role",
-  "hapi.fhir.balp.enabled=true",
+  "hapi.fhir.audit.enabled=true",
   "hapi.fhir.allow_cascading_deletes=true",
   "hapi.fhir.allow_external_references=true"
 })
@@ -292,6 +293,31 @@ class BalpAuditR4IT {
       .cacheControl(new CacheControlDirective().setNoCache(true))
       .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
       .execute();
+
+    assertEquals(before, auditEventCount(TENANT_A));
+  }
+
+  @Test
+  void followingTheNextLinkOfAnAuditEventSearch_recordsNothing() {
+    createObservation();
+    createObservation();
+    int before = auditEventCount(TENANT_A);
+
+    // The admin token, because the audit role cannot follow a _getpages link: that request has no
+    // resource name, so the authorization interceptor does not see it as an AuditEvent request.
+    myTenantInterceptor.setTenantId(TENANT_A);
+    Bundle firstPage = myClient.search().forResource(AuditEvent.class)
+      .count(1)
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+    assertNotNull(firstPage.getLink(Bundle.LINK_NEXT), "the search needs a second page");
+    Bundle secondPage = myClient.loadPage().next(firstPage)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+    assertEquals(1, secondPage.getEntry().size());
+    assertEquals("AuditEvent", secondPage.getEntryFirstRep().getResource().fhirType());
 
     assertEquals(before, auditEventCount(TENANT_A));
   }

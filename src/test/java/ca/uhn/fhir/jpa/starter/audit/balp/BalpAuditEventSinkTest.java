@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -13,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 
 import org.hl7.fhir.r4.model.AuditEvent;
@@ -32,8 +34,11 @@ import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService.IExecutionBuilder;
+import ca.uhn.fhir.jpa.entity.Search;
+import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentity;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentityResolver;
+import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
@@ -46,14 +51,15 @@ import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.auth0.jwt.interfaces.DecodedJWT;
 
-class ElimuBalpAuditEventSinkTest {
+class BalpAuditEventSinkTest {
 
 	private static final String TENANT = "TENANT-A";
 
 	private IFhirResourceDao<AuditEvent> myDao;
 	private IExecutionBuilder myBuilder;
-	private ElimuBalpAuditEventSink mySink;
-	private final ElimuBalpAuditContextServices myContextServices = new ElimuBalpAuditContextServices();
+	private BalpAuditEventSink mySink;
+	private ISearchCacheSvc mySearchCacheSvc;
+	private final BalpAuditContextServices myContextServices = new BalpAuditContextServices();
 
 	private Logger myLogger;
 	private ListAppender<ILoggingEvent> myAppender;
@@ -71,9 +77,10 @@ class ElimuBalpAuditEventSinkTest {
 		IHapiTransactionService transactionService = mock(IHapiTransactionService.class);
 		when(transactionService.withRequest(any())).thenReturn(myBuilder);
 
-		mySink = new ElimuBalpAuditEventSink(daoRegistry, transactionService);
+		mySearchCacheSvc = mock(ISearchCacheSvc.class);
+		mySink = new BalpAuditEventSink(daoRegistry, transactionService, mySearchCacheSvc);
 
-		myLogger = (Logger) LoggerFactory.getLogger(ElimuBalpAuditEventSink.class);
+		myLogger = (Logger) LoggerFactory.getLogger(BalpAuditEventSink.class);
 		myAppender = new ListAppender<>();
 		myAppender.start();
 		myLogger.addAppender(myAppender);
@@ -92,7 +99,7 @@ class ElimuBalpAuditEventSinkTest {
 
 		SystemRequestDetails written = capturedWriteRequest();
 		assertEquals(TENANT, written.getRequestPartitionId().getFirstPartitionNameOrNull());
-		assertEquals(Boolean.TRUE, written.getUserData().get(ElimuBalpAuditEventSink.INTERNAL_WRITE));
+		assertEquals(Boolean.TRUE, written.getUserData().get(BalpAuditEventSink.INTERNAL_WRITE));
 		verify(myBuilder).withPropagation(Propagation.REQUIRES_NEW);
 	}
 
@@ -118,9 +125,27 @@ class ElimuBalpAuditEventSinkTest {
 	}
 
 	@Test
+	void skipsLaterPagesOfAnAuditEventSearch() {
+		storedSearch("search-1", "AuditEvent");
+
+		record(pageRequest("search-1"), event("search-type", "https://fhir.example/baseR4/TENANT-A/Patient/7"));
+
+		verify(myDao, never()).create(any(), any(RequestDetails.class));
+	}
+
+	@Test
+	void storesLaterPagesOfASearchOnAnotherType() {
+		storedSearch("search-2", "Observation");
+
+		record(pageRequest("search-2"), event("search-type", "https://fhir.example/baseR4/TENANT-A/Patient/7"));
+
+		capturedEvent();
+	}
+
+	@Test
 	void skipsTheSinksOwnWrites() {
 		RequestDetails request = request("Observation", TENANT);
-		request.getUserData().put(ElimuBalpAuditEventSink.INTERNAL_WRITE, Boolean.TRUE);
+		request.getUserData().put(BalpAuditEventSink.INTERNAL_WRITE, Boolean.TRUE);
 
 		record(request, event("create", "Observation/1"));
 
@@ -239,6 +264,22 @@ class ElimuBalpAuditEventSinkTest {
 		request.setResourceName(theResourceName);
 		request.setTenantId(theTenant);
 		return request;
+	}
+
+	private static RequestDetails pageRequest(String theSearchId) {
+		ServletRequestDetails request = new ServletRequestDetails();
+		request.setRestOperationType(RestOperationTypeEnum.GET_PAGE);
+		request.setParameters(Map.of("_getpages", new String[] {theSearchId}));
+		request.setTenantId(TENANT);
+		return request;
+	}
+
+	private void storedSearch(String theSearchId, String theResourceType) {
+		Search search = new Search();
+		search.setUuid(theSearchId);
+		search.setResourceType(theResourceType);
+		when(mySearchCacheSvc.fetchByUuid(eq(theSearchId), any()))
+				.thenReturn(Optional.of(search));
 	}
 
 	private static AuditEvent event(String theSubtype, String theWhat) {

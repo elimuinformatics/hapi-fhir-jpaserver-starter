@@ -18,7 +18,7 @@ import org.hl7.fhir.r4.model.Reference;
  * The full agent shape (client service, optional user, server identity) is set by the event sink when
  * event shaping is added.
  */
-public class ElimuBalpAuditContextServices implements IBalpAuditContextServices {
+public class BalpAuditContextServices implements IBalpAuditContextServices {
 
 	static final String UNKNOWN = "unknown";
 

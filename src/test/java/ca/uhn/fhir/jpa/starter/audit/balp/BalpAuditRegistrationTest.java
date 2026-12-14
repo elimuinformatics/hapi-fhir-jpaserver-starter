@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.tx.IHapiTransactionService;
+import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.rest.server.RestfulServer;
 import ca.uhn.fhir.storage.interceptor.balp.BalpAuditCaptureInterceptor;
@@ -28,12 +29,14 @@ class BalpAuditRegistrationTest {
 	@SuppressWarnings("unchecked")
 	void registersNothingByDefault() {
 		Supplier<IHapiTransactionService> transactionService = mock(Supplier.class);
+		Supplier<ISearchCacheSvc> searchCacheSvc = mock(Supplier.class);
 
 		assertFalse(BalpAuditRegistration.registerIfEnabled(
-				myServer, new AppProperties(), myDaoRegistry, transactionService));
+				myServer, new AppProperties(), myDaoRegistry, transactionService, searchCacheSvc));
 
 		verify(myServer, never()).registerInterceptor(any());
 		verify(transactionService, never()).get();
+		verify(searchCacheSvc, never()).get();
 	}
 
 	@Test
@@ -69,12 +72,16 @@ class BalpAuditRegistrationTest {
 
 	private boolean register(AppProperties theAppProperties) {
 		return BalpAuditRegistration.registerIfEnabled(
-				myServer, theAppProperties, myDaoRegistry, () -> mock(IHapiTransactionService.class));
+				myServer,
+				theAppProperties,
+				myDaoRegistry,
+				() -> mock(IHapiTransactionService.class),
+				() -> mock(ISearchCacheSvc.class));
 	}
 
 	private static AppProperties enabled() {
 		AppProperties appProperties = new AppProperties();
-		appProperties.getBalp().setEnabled(true);
+		appProperties.getAudit().setEnabled(true);
 		return appProperties;
 	}
 }
