@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -103,7 +104,7 @@ class BalpAuditEventSinkTest {
 	void tearDown() {
 		myLogger.detachAppender(myAppender);
 		// Leave nothing behind for the next test on this thread.
-		BalpRequestContext.take();
+		BalpRequestContext.clear();
 	}
 
 	@Test
@@ -114,6 +115,23 @@ class BalpAuditEventSinkTest {
 		assertEquals(TENANT, written.getRequestPartitionId().getFirstPartitionNameOrNull());
 		assertEquals(Boolean.TRUE, written.getUserData().get(BalpAuditEventSink.INTERNAL_WRITE));
 		verify(myBuilder).withPropagation(Propagation.REQUIRES_NEW);
+	}
+
+	@Test
+	void storesEveryEventOfOneRequest() {
+		BalpRequestContext.enter(request("Observation", TENANT));
+
+		mySink.recordAuditEvent(event("read", "Observation/1"));
+		mySink.recordAuditEvent(event("read", "Observation/2"));
+
+		verify(myDao, times(2)).create(any(), any(RequestDetails.class));
+	}
+
+	@Test
+	void dropsAnEventWithNoRequestHeld() {
+		mySink.recordAuditEvent(event("read", "Observation/1"));
+
+		verify(myDao, never()).create(any(), any(RequestDetails.class));
 	}
 
 	@Test
@@ -386,9 +404,9 @@ class BalpAuditEventSinkTest {
 				myContextServices.getAgentUserWho(request).getReference());
 	}
 
-	/** Mimics BalpAuditCaptureInterceptor: the client agent is resolved, then the event is recorded. */
+	/** Mimics BalpCaptureInterceptor: the request is held while the server handles it. */
 	private void record(RequestDetails theRequest, AuditEvent theEvent) {
-		myContextServices.getAgentClientWho(theRequest);
+		BalpRequestContext.enter(theRequest);
 		mySink.recordAuditEvent(theEvent);
 	}
 

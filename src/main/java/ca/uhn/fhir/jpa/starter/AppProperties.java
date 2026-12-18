@@ -110,7 +110,6 @@ public class AppProperties {
 
 	private String server_path = "/fhir";
 	private Oauth oauth = new Oauth();
-	private Audit audit = new Audit();
 	private Smart smart = new Smart();
 
 	public List<String> getCustomInterceptorClasses() {
@@ -281,14 +280,6 @@ public class AppProperties {
 
 	public void setOauth(Oauth oauth) {
 		this.oauth = oauth;
-	}
-
-	public Audit getAudit() {
-		return audit;
-	}
-
-	public void setAudit(Audit audit) {
-		this.audit = audit;
 	}
 
 	public Smart getSmart() {
@@ -892,29 +883,6 @@ public class AppProperties {
 
     public void setIdentity_header_clients(List<String> identity_header_clients) {
       this.identity_header_clients = identity_header_clients;
-    }
-  }
-
-  /** Record an AuditEvent for each RESTful data access, currently through IHE Basic Audit Log Patterns (BALP). */
-  public static class Audit {
-    private Boolean enabled = false;
-    /** This server's identity under https://elimu.io/systems/services, such as hapi-fhir-r4-baystate. */
-    private String server_identity;
-
-    public Boolean getEnabled() {
-      return enabled;
-    }
-
-    public void setEnabled(Boolean enabled) {
-      this.enabled = enabled;
-    }
-
-    public String getServer_identity() {
-      return server_identity;
-    }
-
-    public void setServer_identity(String server_identity) {
-      this.server_identity = server_identity;
     }
   }
 

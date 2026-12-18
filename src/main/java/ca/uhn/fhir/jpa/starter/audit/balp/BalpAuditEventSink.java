@@ -79,7 +79,7 @@ public class BalpAuditEventSink implements IBalpAuditEventSink {
 
 	@Override
 	public void recordAuditEvent(AuditEvent theAuditEvent) {
-		RequestDetails request = BalpRequestContext.take();
+		RequestDetails request = BalpRequestContext.current();
 		String tenant = request == null ? null : request.getTenantId();
 		try {
 			if (request == null) {
