@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
@@ -19,7 +20,12 @@ import java.util.concurrent.Callable;
 
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.AuditEvent.AuditEventEntityComponent;
+import org.hl7.fhir.r4.model.CodeableConcept;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.IdType;
+import org.hl7.fhir.r4.model.Identifier;
+import org.hl7.fhir.r4.model.InstantType;
+import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +44,11 @@ import ca.uhn.fhir.jpa.entity.Search;
 import ca.uhn.fhir.jpa.search.cache.ISearchCacheSvc;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentity;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentityResolver;
+import ca.uhn.fhir.model.api.ResourceMetadataKeyEnum;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.rest.server.servlet.ServletRequestDetails;
 import ch.qos.logback.classic.Level;
@@ -54,8 +62,11 @@ import com.auth0.jwt.interfaces.DecodedJWT;
 class BalpAuditEventSinkTest {
 
 	private static final String TENANT = "TENANT-A";
+	private static final String BASE = "https://fhir.example/baseR4/TENANT-A";
+	private static final String EHR_SYSTEM = "https://ehr.example/fhir/R4";
 
 	private IFhirResourceDao<AuditEvent> myDao;
+	private IFhirResourceDao<Patient> myPatientDao;
 	private IExecutionBuilder myBuilder;
 	private BalpAuditEventSink mySink;
 	private ISearchCacheSvc mySearchCacheSvc;
@@ -70,6 +81,8 @@ class BalpAuditEventSinkTest {
 		myDao = mock(IFhirResourceDao.class);
 		DaoRegistry daoRegistry = mock(DaoRegistry.class);
 		when(daoRegistry.getResourceDao(AuditEvent.class)).thenReturn(myDao);
+		myPatientDao = mock(IFhirResourceDao.class);
+		when(daoRegistry.getResourceDao(Patient.class)).thenReturn(myPatientDao);
 
 		myBuilder = mock(IExecutionBuilder.class, RETURNS_SELF);
 		when(myBuilder.execute(any(Callable.class)))
@@ -78,7 +91,7 @@ class BalpAuditEventSinkTest {
 		when(transactionService.withRequest(any())).thenReturn(myBuilder);
 
 		mySearchCacheSvc = mock(ISearchCacheSvc.class);
-		mySink = new BalpAuditEventSink(daoRegistry, transactionService, mySearchCacheSvc);
+		mySink = new BalpAuditEventSink(daoRegistry, transactionService, mySearchCacheSvc, "hapi-fhir-r4-test");
 
 		myLogger = (Logger) LoggerFactory.getLogger(BalpAuditEventSink.class);
 		myAppender = new ListAppender<>();
@@ -224,6 +237,126 @@ class BalpAuditEventSinkTest {
 	}
 
 	@Test
+	void shapesTheEventBeforeStoringIt() {
+		record(request("Observation", TENANT), event("read", "Observation/1"));
+
+		AuditEvent written = capturedEvent();
+		assertEquals("hapi-fhir-r4-test", written.getAgent().get(1).getWho().getIdentifier().getValue());
+		assertEquals("hapi-fhir-r4-test", written.getSource().getObserver().getIdentifier().getValue());
+		assertTrue(myAppender.list.stream().noneMatch(e -> e.getLevel() == Level.ERROR), myAppender.list.toString());
+	}
+
+	@Test
+	void addsTheEhrIdToThePatientEntityFromThePatientInTheRequestPartition() {
+		when(myPatientDao.read(any(IdType.class), any(RequestDetails.class), eq(true)))
+				.thenReturn(patient("7", "1", "ehr-9"));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("read", BASE + "/Patient/7"));
+
+		Identifier identifier = patientEntity(capturedEvent()).getWhat().getIdentifier();
+		assertEquals(EHR_SYSTEM, identifier.getSystem());
+		assertEquals("ehr-9", identifier.getValue());
+		assertFalse(identifier.hasType(), "only system and value, as audit-api writes");
+		ArgumentCaptor<RequestDetails> lookup = ArgumentCaptor.forClass(RequestDetails.class);
+		verify(myPatientDao).read(argThat(id -> "7".equals(id.getIdPart())), lookup.capture(), eq(true));
+		assertEquals(TENANT, ((SystemRequestDetails) lookup.getValue()).getRequestPartitionId().getFirstPartitionNameOrNull());
+	}
+
+	@Test
+	void keepsOnlyTheReferenceWhenThePatientHasNoEhrId() {
+		when(myPatientDao.read(any(IdType.class), any(RequestDetails.class), eq(true)))
+				.thenReturn(patient("7", "1", null));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("read", BASE + "/Patient/7"));
+
+		AuditEventEntityComponent entity = patientEntity(capturedEvent());
+		assertFalse(entity.getWhat().hasIdentifier());
+		assertEquals(BASE + "/Patient/7", entity.getWhat().getReference());
+	}
+
+	@Test
+	void looksUpNoPatientOnAnotherServer() {
+		record(requestOnBase("Patient", TENANT), patientEvent("read", "https://other.example/baseR4/TENANT-A/Patient/7"));
+
+		verify(myPatientDao, never()).read(any(IdType.class), any(RequestDetails.class), eq(true));
+		assertFalse(patientEntity(capturedEvent()).getWhat().hasIdentifier());
+	}
+
+	@Test
+	void takesTheEhrIdOfADeletedPatientFromItsLastVersion() {
+		Patient deleted = patient("7", "3", null);
+		ResourceMetadataKeyEnum.DELETED_AT.put(deleted, InstantType.now());
+		when(myPatientDao.read(argThat(id -> id != null && !id.hasVersionIdPart()), any(RequestDetails.class), eq(true)))
+				.thenReturn(deleted);
+		when(myPatientDao.read(argThat(id -> id != null && "2".equals(id.getVersionIdPart())), any(RequestDetails.class), eq(true)))
+				.thenReturn(patient("7", "2", "ehr-9"));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("delete", BASE + "/Patient/7"));
+
+		assertEquals("ehr-9", patientEntity(capturedEvent()).getWhat().getIdentifier().getValue());
+	}
+
+	@Test
+	void storesTheEventAndLogsNoContentWhenTheLookupFails() {
+		when(myPatientDao.read(any(IdType.class), any(RequestDetails.class), eq(true)))
+				.thenThrow(new InternalErrorException("HAPI-2001: Failed to load Patient/secret-123"));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("read", BASE + "/Patient/7"));
+
+		assertFalse(patientEntity(capturedEvent()).getWhat().hasIdentifier());
+		String message = onlyErrorLogged().getFormattedMessage();
+		assertTrue(message.contains("EHR patient id") && message.contains("HAPI-2001"), message);
+		assertFalse(message.contains("secret-123"), message);
+	}
+
+	@Test
+	void keepsOnlyTheReferenceAndLogsNoErrorWhenThePatientIsNotStored() {
+		when(myPatientDao.read(any(IdType.class), any(RequestDetails.class), eq(true)))
+				.thenThrow(new ResourceNotFoundException("HAPI-2001: Resource Patient/7 is not known"));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("read", BASE + "/Patient/7"));
+
+		AuditEventEntityComponent entity = patientEntity(capturedEvent());
+		assertFalse(entity.getWhat().hasIdentifier());
+		assertEquals(BASE + "/Patient/7", entity.getWhat().getReference());
+		assertTrue(myAppender.list.stream().noneMatch(e -> e.getLevel() == Level.ERROR), myAppender.list.toString());
+	}
+
+	@Test
+	void aPatientThatIsNotStoredCostsOnlyItsOwnEhrId() {
+		when(myPatientDao.read(argThat(id -> id != null && "7".equals(id.getIdPart())), any(RequestDetails.class), eq(true)))
+				.thenThrow(new ResourceNotFoundException("HAPI-2001: Resource Patient/7 is not known"));
+		when(myPatientDao.read(argThat(id -> id != null && "8".equals(id.getIdPart())), any(RequestDetails.class), eq(true)))
+				.thenReturn(patient("8", "1", "ehr-8"));
+		AuditEvent event = patientEvent("search-type", BASE + "/Patient/7");
+		AuditEventEntityComponent second = event.addEntity().setWhat(new Reference(BASE + "/Patient/8"));
+		second.getRole().setSystem("http://terminology.hl7.org/CodeSystem/object-role").setCode("1");
+
+		record(requestOnBase("Patient", TENANT), event);
+
+		List<AuditEventEntityComponent> patients = capturedEvent().getEntity().stream()
+				.filter(e -> "1".equals(e.getRole().getCode()))
+				.toList();
+		assertFalse(patients.get(0).getWhat().hasIdentifier());
+		assertEquals("ehr-8", patients.get(1).getWhat().getIdentifier().getValue());
+	}
+
+	@Test
+	void keepsOnlyTheReferenceWhenADeletedPatientsPriorVersionWasExpunged() {
+		Patient deleted = patient("7", "3", null);
+		ResourceMetadataKeyEnum.DELETED_AT.put(deleted, InstantType.now());
+		when(myPatientDao.read(argThat(id -> id != null && !id.hasVersionIdPart()), any(RequestDetails.class), eq(true)))
+				.thenReturn(deleted);
+		when(myPatientDao.read(argThat(id -> id != null && "2".equals(id.getVersionIdPart())), any(RequestDetails.class), eq(true)))
+				.thenThrow(new ResourceNotFoundException("HAPI-0979: Version 2 is not known"));
+
+		record(requestOnBase("Patient", TENANT), patientEvent("delete", BASE + "/Patient/7"));
+
+		assertFalse(patientEntity(capturedEvent()).getWhat().hasIdentifier());
+		assertTrue(myAppender.list.stream().noneMatch(e -> e.getLevel() == Level.ERROR), myAppender.list.toString());
+	}
+
+	@Test
 	void recordsNoNetworkAddress() {
 		assertNull(myContextServices.getNetworkAddress(request("Patient", TENANT)));
 	}
@@ -266,6 +399,19 @@ class BalpAuditEventSinkTest {
 		return request;
 	}
 
+	/** A request whose server base is known, as it is for a real servlet request. */
+	private static RequestDetails requestOnBase(String theResourceName, String theTenant) {
+		ServletRequestDetails request = new ServletRequestDetails() {
+			@Override
+			public String getFhirServerBase() {
+				return BASE;
+			}
+		};
+		request.setResourceName(theResourceName);
+		request.setTenantId(theTenant);
+		return request;
+	}
+
 	private static RequestDetails pageRequest(String theSearchId) {
 		ServletRequestDetails request = new ServletRequestDetails();
 		request.setRestOperationType(RestOperationTypeEnum.GET_PAGE);
@@ -282,13 +428,44 @@ class BalpAuditEventSinkTest {
 				.thenReturn(Optional.of(search));
 	}
 
+	/** An event with the client, server and user agents HAPI always adds. */
 	private static AuditEvent event(String theSubtype, String theWhat) {
 		AuditEvent event = new AuditEvent();
 		event.addSubtype().setSystem("http://hl7.org/fhir/restful-interaction").setCode(theSubtype);
+		event.addAgent();
+		event.addAgent();
+		event.addAgent().setRequestor(true);
 		if (theWhat != null) {
 			event.addEntity().setWhat(new Reference(theWhat));
 		}
 		return event;
+	}
+
+	private static AuditEvent patientEvent(String theSubtype, String thePatientReference) {
+		AuditEvent event = event(theSubtype, null);
+		AuditEventEntityComponent entity = event.addEntity().setWhat(new Reference(thePatientReference));
+		entity.getRole().setSystem("http://terminology.hl7.org/CodeSystem/object-role").setCode("1");
+		return event;
+	}
+
+	private static AuditEventEntityComponent patientEntity(AuditEvent theEvent) {
+		return theEvent.getEntity().stream()
+				.filter(e -> "1".equals(e.getRole().getCode()))
+				.findFirst()
+				.orElseThrow();
+	}
+
+	private static Patient patient(String theId, String theVersion, String theEhrId) {
+		Patient patient = new Patient();
+		patient.setId(new IdType("Patient", theId, theVersion));
+		patient.addIdentifier().setSystem("urn:other").setValue("not-this-one");
+		if (theEhrId != null) {
+			patient.addIdentifier()
+					.setType(new CodeableConcept(new Coding("http://elimu.io/identifier", "fhir-resource-id", null)))
+					.setSystem(EHR_SYSTEM)
+					.setValue(theEhrId);
+		}
+		return patient;
 	}
 
 	private SystemRequestDetails capturedWriteRequest() {

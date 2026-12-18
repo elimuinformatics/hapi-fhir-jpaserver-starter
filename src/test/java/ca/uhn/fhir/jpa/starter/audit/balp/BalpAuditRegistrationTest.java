@@ -70,6 +70,17 @@ class BalpAuditRegistrationTest {
 		verify(myServer, never()).registerInterceptor(any());
 	}
 
+	@Test
+	void registersNothingWithoutAServerIdentity() {
+		when(myServer.getFhirContext()).thenReturn(FhirContext.forR4Cached());
+		AppProperties appProperties = enabled();
+		appProperties.getAudit().setServer_identity("  ");
+
+		assertFalse(register(appProperties));
+
+		verify(myServer, never()).registerInterceptor(any());
+	}
+
 	private boolean register(AppProperties theAppProperties) {
 		return BalpAuditRegistration.registerIfEnabled(
 				myServer,
@@ -82,6 +93,7 @@ class BalpAuditRegistrationTest {
 	private static AppProperties enabled() {
 		AppProperties appProperties = new AppProperties();
 		appProperties.getAudit().setEnabled(true);
+		appProperties.getAudit().setServer_identity("hapi-fhir-r4-test");
 		return appProperties;
 	}
 }

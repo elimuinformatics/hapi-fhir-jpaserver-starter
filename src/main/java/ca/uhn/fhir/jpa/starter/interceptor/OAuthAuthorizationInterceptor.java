@@ -17,6 +17,7 @@ import com.google.common.base.Strings;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentity;
+import ca.uhn.fhir.jpa.starter.identity.CallingClient;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentityResolver;
 import ca.uhn.fhir.jpa.starter.util.OAuth2Helper;
 import ca.uhn.fhir.rest.api.Constants;
@@ -93,6 +94,7 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 			String jwksUrl = config.getOauth().getJwks_url();
 			OAuth2Helper.verify(jwt, jwksUrl, config.getOauth().getIssuer());
 			resolveActingIdentity(theRequest, jwt);
+			CallingClient.store(theRequest, OAuth2Helper.getClaimAsString(jwt, "azp"));
 
 			List<String> clientRoles = OAuth2Helper.getClientRoles(jwt, getOAuthClientId());
 			if (clientRoles.isEmpty()) {
