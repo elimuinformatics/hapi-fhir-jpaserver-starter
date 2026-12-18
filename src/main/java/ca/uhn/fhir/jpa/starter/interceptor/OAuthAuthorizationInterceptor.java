@@ -1,8 +1,10 @@
 package ca.uhn.fhir.jpa.starter.interceptor;
 
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.Bundle;
@@ -35,6 +37,19 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 	private static final String AUDIT_EVENT_RESOURCE = "AuditEvent";
 	private static final String SUBSCRIPTION_RESOURCE = "Subscription";
 	private static final String SEARCH_PATH_SUFFIX = "/_search";
+	private static final String PATIENT_CLAIM = "patient";
+	// A Patient search by the audit role must name the patients it wants with one of these.
+	private static final String ID_PARAM = "_id";
+	private static final String IDENTIFIER_PARAM = "identifier";
+	private static final Set<String> AUDIT_PATIENT_FILTER_PARAMS = Set.of(ID_PARAM, IDENTIFIER_PARAM);
+	// The parameters audit-api sends when it looks up the Sapphire Patient behind an audited event, plus
+	// the format ones. Matched exactly, so modifiers, chains, _has and _include/_revinclude are refused:
+	// with them a search on Patient would reveal which patients have other resources the audit role
+	// cannot read.
+	private static final Set<String> AUDIT_PATIENT_SEARCH_PARAMS =
+		Set.of("_id", "identifier", "_elements", "_count", Constants.PARAM_FORMAT, Constants.PARAM_PRETTY);
+	private static final Set<RestOperationTypeEnum> AUDIT_PATIENT_OPERATIONS =
+		Set.of(RestOperationTypeEnum.READ, RestOperationTypeEnum.SEARCH_TYPE);
 
 	private final AppProperties config;
 
@@ -102,7 +117,8 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 			// Admin and user roles can access resources other than AuditEvent and Subscription, but only
 			// admin may DELETE. If a patient claim exists, both roles are still constrained to the patient
-			// compartment.
+			// compartment. The audit role can also read and search Patient, and nothing else outside
+			// AuditEvent.
 			if (theRequest.getRequestType() == RequestTypeEnum.DELETE
 					&& !clientRoles.contains(getOAuthAdminRole())) {
 				logger.warn("Authorization failure - token doesn't have the admin role required for delete");
@@ -119,7 +135,7 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 			if (clientRoles.contains(getOAuthAdminRole()) || clientRoles.contains(getOAuthUserRole())) {
 
-				String patientId = OAuth2Helper.getClaimAsString(jwt, "patient");
+				String patientId = OAuth2Helper.getClaimAsString(jwt, PATIENT_CLAIM);
 				if (Strings.isNullOrEmpty(patientId)) {
 					logger.debug("No patient claim specified in authorization token");
 					return authorizedRule();
@@ -127,6 +143,10 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 					logger.debug("Patient claim specified in in authorization token; will use patient compartment rules");
 					return authorizedInPatientCompartmentRule(theRequest, patientId);
 				}
+			}
+
+			if (hasAuditRole(clientRoles) && PATIENT_RESOURCE.equals(theRequest.getResourceName())) {
+				return authorizeAuditPatientRequest(theRequest, jwt);
 			}
 
 			logger.warn("Authorization failure - token doesn't have the required client roles");
@@ -180,6 +200,109 @@ public class OAuthAuthorizationInterceptor extends AuthorizationInterceptor {
 
 		logger.warn("Authorization failure - disallowed AuditEvent request type: {}", requestType);
 		return unauthorizedRule();
+	}
+
+	// audit-api looks up the Sapphire Patient for each audited event, by _id or by its fhir-resource-id
+	// identifier, to record both of the patient's identities. The checks here limit which requests the
+	// role may make; the rule list is a second layer, because HAPI checks every resource in the response
+	// against it, so a request that would return any other type is refused.
+	private List<IAuthRule> authorizeAuditPatientRequest(RequestDetails theRequest, DecodedJWT jwt) {
+		// The user and admin branch confines a token with a patient claim to that patient's compartment;
+		// this branch would let it read every Patient, so it refuses such a token instead.
+		if (!Strings.isNullOrEmpty(OAuth2Helper.getClaimAsString(jwt, PATIENT_CLAIM))) {
+			logger.warn("Authorization failure - the audit role may not read Patient with a patient claim");
+			return unauthorizedRule();
+		}
+
+		RestOperationTypeEnum operation = theRequest.getRestOperationType();
+		if (!AUDIT_PATIENT_OPERATIONS.contains(operation)) {
+			logger.warn("Authorization failure - the audit role may only read or search Patient, not {}", operation);
+			return unauthorizedRule();
+		}
+
+		Map<String, String[]> parameters = theRequest.getParameters();
+		if (parameters != null) {
+			for (String name : parameters.keySet()) {
+				if (!AUDIT_PATIENT_SEARCH_PARAMS.contains(name)) {
+					logger.warn("Authorization failure - the audit role may not use the Patient search parameter {}", name);
+					return unauthorizedRule();
+				}
+			}
+		}
+
+		// Without a filter, a search such as Patient?_count=200&_elements=identifier would list the
+		// identifiers of every patient on the server.
+		if (operation == RestOperationTypeEnum.SEARCH_TYPE && !hasAuditPatientFilter(parameters)) {
+			logger.warn("Authorization failure - an audit role Patient search must filter by _id or identifier");
+			return unauthorizedRule();
+		}
+		return auditPatientReadRule();
+	}
+
+	// Repeated parameters are ANDed, so one value that names patients is enough to narrow the search.
+	private static boolean hasAuditPatientFilter(Map<String, String[]> parameters) {
+		if (parameters == null) {
+			return false;
+		}
+		for (String name : AUDIT_PATIENT_FILTER_PARAMS) {
+			String[] values = parameters.get(name);
+			if (values == null) {
+				continue;
+			}
+			for (String value : values) {
+				if (namesOnlyPatients(name, value)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// The comma-separated tokens of one value are ORed, so the value narrows the search only when every
+	// token does. An identifier token with nothing after its last "|", such as "system|", matches every
+	// identifier in that system.
+	private static boolean namesOnlyPatients(String name, String value) {
+		if (value == null) {
+			return false;
+		}
+		for (String token : splitOnUnescaped(value, ',')) {
+			String code = IDENTIFIER_PARAM.equals(name) ? afterLastUnescaped(token, '|') : token;
+			if (code.isBlank()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// FHIR search values escape a literal delimiter with a backslash.
+	private static List<String> splitOnUnescaped(String value, char delimiter) {
+		List<String> tokens = new ArrayList<>();
+		StringBuilder token = new StringBuilder();
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c == '\\' && i + 1 < value.length()) {
+				token.append(c).append(value.charAt(++i));
+			} else if (c == delimiter) {
+				tokens.add(token.toString());
+				token.setLength(0);
+			} else {
+				token.append(c);
+			}
+		}
+		tokens.add(token.toString());
+		return tokens;
+	}
+
+	private static String afterLastUnescaped(String token, char delimiter) {
+		List<String> parts = splitOnUnescaped(token, delimiter);
+		return parts.get(parts.size() - 1);
+	}
+
+	private List<IAuthRule> auditPatientReadRule() {
+		return new RuleBuilder()
+			.allow().read().resourcesOfType(PATIENT_RESOURCE).withAnyId().andThen()
+			.denyAll()
+			.build();
 	}
 
 	// Admin on every request type, not just the reads. channel.header carries the shared secret that

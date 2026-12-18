@@ -28,6 +28,7 @@ import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.IntegerType;
+import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
@@ -52,6 +53,7 @@ import com.sun.net.httpserver.HttpServer;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.rest.api.CacheControlDirective;
 import ca.uhn.fhir.rest.api.Constants;
+import ca.uhn.fhir.rest.api.SearchStyleEnum;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
 import ca.uhn.fhir.rest.client.api.ServerValidationModeEnum;
 import ca.uhn.fhir.rest.client.interceptor.UrlTenantSelectionInterceptor;
@@ -89,6 +91,7 @@ class OAuthMultitenantServerR4IT {
     "http://terminology.hl7.org/CodeSystem/object-role";
   private static final String PROVIDER_ID_SYSTEM = "https://elimu.io/systems/providers";
   private static final String PATIENT_ID_SYSTEM = "https://elimu.io/systems/patients";
+  private static final String EHR_PATIENT_SYSTEM = "urn:test:ehr:patient";
 
   private static HttpServer ourJwksServer;
   private static RSAPublicKey ourPublicKey;
@@ -443,6 +446,199 @@ class OAuthMultitenantServerR4IT {
     assertFalse(hasLaunchModeDetail(persisted), "Engage patient launch should not include launch-mode");
   }
 
+  @Test
+  void patient_readAllowed_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+
+    Patient patient = ourClient
+      .read()
+      .resource(Patient.class)
+      .withId(patientId)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute();
+
+    assertEquals(patientId, patient.getIdElement().getIdPart());
+  }
+
+  @Test
+  void patient_searchByIdAllowed_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+
+    Bundle result = searchPatients(
+      Map.of("_id", List.of(patientId), "_elements", List.of("identifier"), "_count", List.of("1")), myAuditToken);
+
+    assertEquals(List.of(patientId), patientIds(result));
+  }
+
+  @Test
+  void patient_searchByIdentifierAllowed_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String ehrId = UUID.randomUUID().toString();
+    String patientId = createEhrLinkedPatient(ehrId);
+
+    Bundle result = searchPatients(
+      Map.of("identifier", List.of(EHR_PATIENT_SYSTEM + "|" + ehrId), "_elements", List.of("identifier")), myAuditToken);
+
+    assertEquals(List.of(patientId), patientIds(result));
+  }
+
+  @Test
+  void patient_postSearchByIdentifierAllowed_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String ehrId = UUID.randomUUID().toString();
+    String patientId = createEhrLinkedPatient(ehrId);
+
+    Bundle result = ourClient
+      .search()
+      .forResource(Patient.class)
+      .where(Patient.IDENTIFIER.exactly().systemAndIdentifier(EHR_PATIENT_SYSTEM, ehrId))
+      .usingStyle(SearchStyleEnum.POST)
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute();
+
+    assertEquals(List.of(patientId), patientIds(result));
+  }
+
+  @Test
+  void patient_searchWithoutFilterDenied_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    createEhrLinkedPatient(UUID.randomUUID().toString());
+
+    assertForbidden(() -> searchPatients(
+      Map.of("_count", List.of("200"), "_elements", List.of("identifier")), myAuditToken));
+    assertForbidden(() -> searchPatients(
+      Map.of("identifier", List.of(EHR_PATIENT_SYSTEM + "|"), "_elements", List.of("identifier")), myAuditToken));
+  }
+
+  @Test
+  void patient_readDenied_forAuditRoleWithPatientClaim() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+    String token = tokenForRoles(List.of("audit-api-role"), patientId);
+
+    assertForbidden(() -> ourClient
+      .read()
+      .resource(Patient.class)
+      .withId(patientId)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(token))
+      .execute());
+  }
+
+  @Test
+  void observation_readAndSearchDenied_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+    String observationId = createObservationFor(patientId);
+
+    assertForbidden(() -> ourClient
+      .read()
+      .resource(Observation.class)
+      .withId(observationId)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+    assertForbidden(() -> ourClient
+      .search()
+      .forResource(Observation.class)
+      .where(Observation.SUBJECT.hasId("Patient/" + patientId))
+      .returnBundle(Bundle.class)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+  }
+
+  @Test
+  void patient_searchReachingOtherResourcesDenied_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+    createObservationFor(patientId);
+
+    assertForbidden(() -> searchPatients(
+      Map.of("_has:Observation:subject:status", List.of("final")), myAuditToken));
+    assertForbidden(() -> searchPatients(
+      Map.of("_id", List.of(patientId), "_revinclude", List.of("Observation:subject")), myAuditToken));
+    assertForbidden(() -> ourClient
+      .operation()
+      .onInstance(new IdType("Patient", patientId))
+      .named("$everything")
+      .withNoParameters(Parameters.class)
+      .useHttpGet()
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+  }
+
+  @Test
+  void patient_writeAndDeleteDenied_forAuditRole() {
+    ourTenantInterceptor.setTenantId(TENANT_A);
+    String patientId = createEhrLinkedPatient(UUID.randomUUID().toString());
+
+    assertForbidden(() -> ourClient
+      .create()
+      .resource(new Patient().setActive(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+    Patient replacement = new Patient().setActive(false);
+    replacement.setId(patientId);
+    assertForbidden(() -> ourClient
+      .update()
+      .resource(replacement)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+    assertForbidden(() -> ourClient
+      .delete()
+      .resourceById(new IdType("Patient", patientId))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute());
+  }
+
+  private String createEhrLinkedPatient(String ehrId) {
+    Patient patient = new Patient().setActive(true);
+    patient.addIdentifier()
+      .setSystem(EHR_PATIENT_SYSTEM)
+      .setValue(ehrId)
+      .setType(new CodeableConcept(new Coding("https://elimu.io/identifier", "fhir-resource-id", null)));
+    return ourClient
+      .create()
+      .resource(patient)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute()
+      .getId()
+      .getIdPart();
+  }
+
+  private String createObservationFor(String patientId) {
+    Observation observation = new Observation()
+      .setStatus(Observation.ObservationStatus.FINAL)
+      .setSubject(new Reference("Patient/" + patientId));
+    observation.getCode().setText("test");
+    return ourClient
+      .create()
+      .resource(observation)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute()
+      .getId()
+      .getIdPart();
+  }
+
+  private Bundle searchPatients(Map<String, List<String>> parameters, String token) {
+    return ourClient
+      .search()
+      .forResource(Patient.class)
+      .whereMap(parameters)
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(token))
+      .execute();
+  }
+
+  private static List<String> patientIds(Bundle bundle) {
+    return bundle.getEntry().stream()
+      .map(entry -> entry.getResource().getIdElement().getIdPart())
+      .toList();
+  }
+
   private void ensureTenantExists(int tenantId, String tenantName, String adminToken) {
     ourTenantInterceptor.setTenantId("DEFAULT");
     try {
@@ -731,18 +927,25 @@ class OAuthMultitenantServerR4IT {
   }
 
   private static String tokenForRoles(List<String> roles) {
+    return tokenForRoles(roles, null);
+  }
+
+  private static String tokenForRoles(List<String> roles, String patientClaim) {
     Algorithm algorithm = Algorithm.RSA256(ourPublicKey, ourPrivateKey);
     Map<String, Object> resourceAccess = Map.of(
       CLIENT_ID, Map.of("roles", roles)
     );
-    return JWT.create()
+    com.auth0.jwt.JWTCreator.Builder builder = JWT.create()
       .withKeyId(KEY_ID)
       .withIssuer("http://test-issuer")
       .withSubject("test-subject")
       .withIssuedAt(Date.from(Instant.now()))
       .withExpiresAt(Date.from(Instant.now().plusSeconds(3600)))
-      .withClaim("resource_access", resourceAccess)
-      .sign(algorithm);
+      .withClaim("resource_access", resourceAccess);
+    if (patientClaim != null) {
+      builder.withClaim("patient", patientClaim);
+    }
+    return builder.sign(algorithm);
   }
 
   private static String bearer(String token) {
