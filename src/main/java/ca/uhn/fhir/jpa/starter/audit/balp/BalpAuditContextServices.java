@@ -25,8 +25,6 @@ public class BalpAuditContextServices implements IBalpAuditContextServices {
 	@Nonnull
 	@Override
 	public Reference getAgentClientWho(RequestDetails theRequestDetails) {
-		// Called once for every event, immediately before the event reaches the sink.
-		BalpRequestContext.set(theRequestDetails);
 		return new Reference().setIdentifier(new Identifier().setValue(UNKNOWN));
 	}
 
