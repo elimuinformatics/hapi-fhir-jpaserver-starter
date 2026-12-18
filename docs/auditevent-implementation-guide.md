@@ -655,6 +655,25 @@ request it audits, after that request's transaction commits. Requests on `AuditE
 audited, and the search URL is removed from query events. A failure to store an event is logged at
 ERROR and never fails the client's request.
 
+Set `hapi.fhir.audit.server_identity` (environment variable `HAPI_FHIR_AUDIT_SERVER_IDENTITY`) to the
+server's identity, which is its ECS service name, such as `hapi-fhir-r4-baystate`. With audit enabled
+and no identity set, the server logs an error and records nothing. Each event is corrected to its IHE
+BALP profile before it is stored:
+
+- The client agent is the token's `azp` under `https://elimu.io/systems/services`, with the same name
+  as its display. A shared Keycloak client such as `omnibus-api` names itself, not the service that
+  used it.
+- The server agent and `source.observer` carry the server identity under the same system.
+- Read and PatientRead events have client `110152` and server `110153`, as the profiles require. HAPI
+  8.0.0 has them the other way round.
+- The user agent follows the request's acting identity. A practitioner is an identifier whose system
+  is the EHR FHIR base. A patient is the absolute reference to the Patient on this server. With
+  `X-Request-User: none` there is no user agent, and when no valid identity reached the server the
+  user agent's `who` carries only a `data-absent-reason` of `unknown`.
+- The Patient entity of an event about a Patient on this server also carries the Patient's
+  `fhir-resource-id` identifier, as `system` and `value`. For a deleted Patient it comes from the last
+  version before the delete. A Patient without that identifier gives the reference only.
+
 Each event references resources by the request's absolute base without a version, such as
 `https://fhir-r4.elimuinformatics.com/baseR4/<TENANT>/Patient/123`. The server needs
 `allow_external_references: true`, and HAPI then stores these references as URLs rather than as links,
@@ -663,9 +682,9 @@ address to `local_base_urls`: the references would become links again, deleting 
 would return 409, and the delete event would be rejected with HAPI-1096. Search events with the full
 absolute reference, for example `entity=<base>/Patient/123`.
 
-`_history` reads and extended operations such as `$everything` are not captured. The property is
-not in this repo's `application.yaml`, so set it in the deployment's own configuration file or
-through the environment variable.
+`_history` reads and extended operations such as `$everything` are not captured. Neither property is
+in this repo's `application.yaml`, so set them in the deployment's own configuration file or through
+the environment variables.
 
 ## Implementation Plan (Phased)
 
