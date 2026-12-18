@@ -647,16 +647,28 @@ Based on your provided runtime `application.yaml`, this section captures what is
 
 ## Recording BALP AuditEvents (Phase 2)
 
-Set `hapi.fhir.audit.enabled` (environment variable `HAPI_FHIR_AUDIT_ENABLED`) to `true` to record an IHE
-[BALP](https://profiles.ihe.net/ITI/BALP/) `AuditEvent` for each read, search, create, update and
-delete. It is off by default. It supports only R4 servers that are not in patient-id partitioning mode; on any other server it logs an error and records nothing. Each event is stored through the `AuditEvent` DAO in the partition of the
+To record an IHE [BALP](https://profiles.ihe.net/ITI/BALP/) `AuditEvent` for each read, search,
+create, update and delete, set `hapi.fhir.audit.enabled` to `true` and list
+`ca.uhn.fhir.jpa.starter.audit.balp.BalpCaptureInterceptor` in `hapi.fhir.custom-interceptor-classes`.
+Both are off by default, and a server where they disagree refuses to start: the flag creates the
+interceptor bean in `BalpAuditConfig`, and the listing registers that bean on the server. No upstream
+starter file refers to BALP.
+
+Keep the two settings together so that one switch turns BALP on. In `hapi-fhir-r4`, put both in an
+`application-balp.yaml` next to `application.yaml` and set `SPRING_PROFILES_ACTIVE=balp` on the servers
+that record events. The interceptor list replaces the one in `application.yaml` rather than adding to
+it, so repeat `CorrelationIdInterceptor` there. The file has to live with the runtime configuration:
+`--spring.config.location` replaces the default locations, so a profile file inside the image is not read.
+
+BALP supports only R4 servers that are not in patient-id partitioning mode, and with the flag on any
+other server refuses to start. Each event is stored through the `AuditEvent` DAO in the partition of the
 request it audits, after that request's transaction commits. Requests on `AuditEvent` itself are not
 audited, and the search URL is removed from query events. A failure to store an event is logged at
 ERROR and never fails the client's request.
 
 Set `hapi.fhir.audit.server_identity` (environment variable `HAPI_FHIR_AUDIT_SERVER_IDENTITY`) to the
 server's identity, which is its ECS service name, such as `hapi-fhir-r4-baystate`. With audit enabled
-and no identity set, the server logs an error and records nothing. Each event is corrected to its IHE
+and no identity set, the server refuses to start. Each event is corrected to its IHE
 BALP profile before it is stored:
 
 - The client agent is the token's `azp` under `https://elimu.io/systems/services`, with the same name

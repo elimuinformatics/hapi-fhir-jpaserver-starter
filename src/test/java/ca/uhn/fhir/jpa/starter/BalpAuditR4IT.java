@@ -95,6 +95,7 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
   "hapi.fhir.oauth.audit_role=audit-api-role",
   "hapi.fhir.audit.enabled=true",
   "hapi.fhir.audit.server_identity=hapi-fhir-r4-test",
+  "hapi.fhir.custom-interceptor-classes=ca.uhn.fhir.jpa.starter.interceptor.CorrelationIdInterceptor,ca.uhn.fhir.jpa.starter.audit.balp.BalpCaptureInterceptor",
   "hapi.fhir.oauth.identity_header_clients=analytics-workers",
   "hapi.fhir.allow_cascading_deletes=true",
   "hapi.fhir.allow_external_references=true"
@@ -213,6 +214,27 @@ class BalpAuditR4IT {
     List<AuditEvent> events = auditEventsByEntity(reference);
     assertTrue(events.stream().anyMatch(e -> "delete".equals(e.getSubtypeFirstRep().getCode())),
       "the delete event is found by entity with the absolute reference");
+  }
+
+  /** A GET entry is handled as a sub-request, which must not take the client's request from the sink. */
+  @Test
+  void aTransactionWithAWriteAndAReadEntry_recordsBothEventsInTheRequestPartition() {
+    IIdType existing = createObservation().toUnqualifiedVersionless();
+    Bundle transaction = new Bundle().setType(Bundle.BundleType.TRANSACTION);
+    transaction.addEntry().setResource(observation())
+      .getRequest().setMethod(Bundle.HTTPVerb.POST).setUrl("Observation");
+    transaction.addEntry()
+      .getRequest().setMethod(Bundle.HTTPVerb.GET).setUrl(existing.getValue());
+
+    int beforeA = auditEventCount(TENANT_A);
+    int beforeB = auditEventCount(TENANT_B);
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.transaction().withBundle(transaction)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    assertEquals(beforeA + 2, auditEventCount(TENANT_A), "a create and a read event in " + TENANT_A);
+    assertEquals(beforeB, auditEventCount(TENANT_B), "no event in " + TENANT_B);
   }
 
   @Test

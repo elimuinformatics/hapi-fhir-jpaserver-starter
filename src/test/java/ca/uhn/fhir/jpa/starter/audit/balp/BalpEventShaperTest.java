@@ -202,8 +202,6 @@ class BalpEventShaperTest {
 		user.getType().addCoding().setSystem("http://terminology.hl7.org/CodeSystem/v3-ParticipationType").setCode("IRCP");
 		user.setWho(myContextServices.getAgentUserWho(theRequest));
 		user.setRequestor(true);
-
-		BalpRequestContext.take();
 		return event;
 	}
 }
