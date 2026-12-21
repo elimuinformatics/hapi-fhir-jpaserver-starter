@@ -378,6 +378,9 @@ class BalpAuditR4IT {
     assertEquals(SERVICES, client.getWho().getIdentifier().getSystem());
     assertEquals("hypertension-api", client.getWho().getIdentifier().getValue());
     assertEquals("hypertension-api", client.getWho().getDisplay());
+    assertFalse(client.getNetwork().hasType() || client.getNetwork().hasAddress(), "no IP-address claim");
+    assertEquals("unknown",
+      ((CodeType) client.getNetwork().getExtensionByUrl("http://hl7.org/fhir/StructureDefinition/data-absent-reason").getValue()).getValue());
     AuditEvent.AuditEventAgentComponent server = event.getAgent().get(1);
     assertEquals("110153", server.getType().getCodingFirstRep().getCode(), "Read server is Source Role ID");
     assertEquals("hapi-fhir-r4-test", server.getWho().getIdentifier().getValue());

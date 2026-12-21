@@ -5,6 +5,7 @@ import java.util.Set;
 
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.AuditEvent.AuditEventAgentComponent;
+import org.hl7.fhir.r4.model.AuditEvent.AuditEventAgentNetworkComponent;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
@@ -24,7 +25,9 @@ import ca.uhn.fhir.storage.interceptor.balp.BalpProfileEnum;
  *   <li>Read and PatientRead get client {@code 110152} and server {@code 110153}. HAPI has them the
  *       other way round, and the other profiles already match.
  *   <li>The client agent is the token's {@code azp} under the services system, with that name as its
- *       display, which HAPI blanks when no network address is recorded (HAPI #7917).
+ *       display, which HAPI blanks when no network address is recorded (HAPI #7917). Its
+ *       {@code network}, which the profiles require, carries only a data-absent-reason, because HAPI
+ *       types it as an IP address even when no address was recorded.
  *   <li>The server agent and {@code source.observer} carry this server's identity.
  *   <li>The user agent follows the request's {@link ActingIdentity}: removed when no person acted, and
  *       reduced to a data-absent-reason when a person may have acted but no identity reached us.
@@ -90,6 +93,9 @@ final class BalpEventShaper {
 	}
 
 	private static void shapeClient(AuditEventAgentComponent theClient, String theAzp) {
+		AuditEventAgentNetworkComponent network = new AuditEventAgentNetworkComponent();
+		network.addExtension(DATA_ABSENT_REASON, new CodeType(UNKNOWN));
+		theClient.setNetwork(network);
 		if (theAzp == null) {
 			theClient.getWho().setIdentifier(new Identifier().setValue(UNKNOWN));
 			return;

@@ -15,6 +15,7 @@ import java.util.stream.Stream;
 
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.AuditEvent.AuditEventAgentComponent;
+import org.hl7.fhir.r4.model.AuditEvent.AuditEventAgentNetworkComponent;
 import org.hl7.fhir.r4.model.CodeType;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Extension;
@@ -72,6 +73,7 @@ class BalpEventShaperTest {
 		assertServiceIdentifier(AZP, client.getWho().getIdentifier());
 		assertEquals(AZP, client.getWho().getDisplay());
 		assertFalse(client.getRequestor());
+		assertNetworkUnknown(client);
 		assertServiceIdentifier(SERVER_IDENTITY, server.getWho().getIdentifier());
 		assertFalse(server.getRequestor());
 		assertServiceIdentifier(SERVER_IDENTITY, event.getSource().getObserver().getIdentifier());
@@ -98,6 +100,7 @@ class BalpEventShaperTest {
 		Identifier identifier = event.getAgent().get(0).getWho().getIdentifier();
 		assertEquals("unknown", identifier.getValue());
 		assertNull(event.getAgent().get(0).getWho().getDisplay());
+		assertNetworkUnknown(event.getAgent().get(0));
 	}
 
 	@Test
@@ -145,6 +148,16 @@ class BalpEventShaperTest {
 		}
 	}
 
+	/** HAPI's IP-address type is gone, and only the data-absent-reason is left. */
+	private static void assertNetworkUnknown(AuditEventAgentComponent theClient) {
+		AuditEventAgentNetworkComponent network = theClient.getNetwork();
+		assertFalse(network.hasType() || network.hasAddress(), "no type or address");
+		assertEquals(1, network.getExtension().size());
+		Extension reason = network.getExtension().get(0);
+		assertEquals("http://hl7.org/fhir/StructureDefinition/data-absent-reason", reason.getUrl());
+		assertEquals("unknown", ((CodeType) reason.getValue()).getValue());
+	}
+
 	private static void assertServiceIdentifier(String theValue, Identifier theIdentifier) {
 		assertEquals(SERVICES, theIdentifier.getSystem());
 		assertEquals(theValue, theIdentifier.getValue());
@@ -190,6 +203,8 @@ class BalpEventShaperTest {
 		client.setWho(myContextServices.getAgentClientWho(theRequest));
 		client.getType().addCoding(theProfile.getAgentClientTypeCoding());
 		client.getWho().setDisplay(myContextServices.getNetworkAddress(theRequest));
+		client.getNetwork().setAddress(myContextServices.getNetworkAddress(theRequest));
+		client.getNetwork().setType(myContextServices.getNetworkAddressType(theRequest));
 		client.setRequestor(false);
 
 		AuditEventAgentComponent server = event.addAgent();

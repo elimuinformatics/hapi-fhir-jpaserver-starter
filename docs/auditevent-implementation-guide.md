@@ -661,7 +661,8 @@ BALP profile before it is stored:
 
 - The client agent is the token's `azp` under `https://elimu.io/systems/services`, with the same name
   as its display. A shared Keycloak client such as `omnibus-api` names itself, not the service that
-  used it.
+  used it. Its `network` carries only a `data-absent-reason` of `unknown`: the server records no
+  client address, and HAPI 8.0.0 would otherwise type the empty `network` as an IP address.
 - The server agent and `source.observer` carry the server identity under the same system.
 - Read and PatientRead events have client `110152` and server `110153`, as the profiles require. HAPI
   8.0.0 has them the other way round.
