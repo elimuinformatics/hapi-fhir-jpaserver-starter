@@ -98,7 +98,11 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
   "hapi.fhir.custom-interceptor-classes=ca.uhn.fhir.jpa.starter.interceptor.CorrelationIdInterceptor,ca.uhn.fhir.jpa.starter.audit.balp.BalpCaptureInterceptor",
   "hapi.fhir.oauth.identity_header_clients=analytics-workers",
   "hapi.fhir.allow_cascading_deletes=true",
-  "hapi.fhir.allow_external_references=true"
+  "hapi.fhir.allow_external_references=true",
+  // Upstream sets HAPI's batch pool size from both settings, and the second wins. Two workers make
+  // the batch test reuse a worker that an earlier batch ran on.
+  "hapi.fhir.bundle_batch_pool_size=2",
+  "hapi.fhir.bundle_batch_pool_max_size=2"
 })
 class BalpAuditR4IT {
 
@@ -216,7 +220,7 @@ class BalpAuditR4IT {
       "the delete event is found by entity with the absolute reference");
   }
 
-  /** A GET entry is handled as a sub-request, which must not take the client's request from the sink. */
+  /** A GET entry is handled as a sub-request, which takes the client's tenant. */
   @Test
   void aTransactionWithAWriteAndAReadEntry_recordsBothEventsInTheRequestPartition() {
     IIdType existing = createObservation().toUnqualifiedVersionless();
@@ -235,6 +239,58 @@ class BalpAuditR4IT {
 
     assertEquals(beforeA + 2, auditEventCount(TENANT_A), "a create and a read event in " + TENANT_A);
     assertEquals(beforeB, auditEventCount(TENANT_B), "no event in " + TENANT_B);
+  }
+
+  /** The entry's own target type, not the transaction's, tells the sink the search is of AuditEvents. */
+  @Test
+  void aTransactionEntrySearchingAuditEvents_recordsNothing() {
+    Bundle transaction = new Bundle().setType(Bundle.BundleType.TRANSACTION);
+    transaction.addEntry()
+      .getRequest().setMethod(Bundle.HTTPVerb.GET).setUrl("AuditEvent?_count=1");
+
+    int before = auditEventCount(TENANT_A);
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.transaction().withBundle(transaction)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    assertEquals(before, auditEventCount(TENANT_A));
+  }
+
+  /**
+   * HAPI runs a batch's GET entries on a worker pool. Tenant A's batch leaves both workers having run
+   * one of its entries, so tenant B's entries run on a worker that last handled tenant A.
+   */
+  @Test
+  void aBatchReadOnAReusedWorker_recordsTheEventInItsOwnPartition() {
+    IIdType patientA = createPatient();
+    myTenantInterceptor.setTenantId(TENANT_B);
+    IIdType patientB = myClient.create().resource(new Patient().setActive(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute().getId().toUnqualifiedVersionless();
+
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.transaction().withBundle(batchOfReads(patientA, 2))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    int beforeA = auditEventCount(TENANT_A);
+    int beforeB = auditEventCount(TENANT_B);
+    myTenantInterceptor.setTenantId(TENANT_B);
+    myClient.transaction().withBundle(batchOfReads(patientB, 2))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    assertEquals(beforeB + 2, auditEventCount(TENANT_B), "both read events in " + TENANT_B);
+    assertEquals(beforeA, auditEventCount(TENANT_A), "no event in " + TENANT_A);
+  }
+
+  private static Bundle batchOfReads(IIdType theResource, int theCount) {
+    Bundle batch = new Bundle().setType(Bundle.BundleType.BATCH);
+    for (int i = 0; i < theCount; i++) {
+      batch.addEntry().getRequest().setMethod(Bundle.HTTPVerb.GET).setUrl(theResource.getValue());
+    }
+    return batch;
   }
 
   @Test

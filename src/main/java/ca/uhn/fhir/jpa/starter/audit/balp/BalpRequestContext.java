@@ -1,21 +1,19 @@
 package ca.uhn.fhir.jpa.starter.audit.balp;
 
 import ca.uhn.fhir.rest.api.server.RequestDetails;
-import ca.uhn.fhir.rest.server.servlet.ServletSubRequestDetails;
 
 /**
- * Holds the client's request for the sink while the server handles it.
+ * Holds, for the sink, the request whose BALP event is being recorded.
  *
  * <p>HAPI's {@code IBalpAuditEventSink.recordAuditEvent} receives only the event, but the sink needs the
- * request's tenant, target type and acting identity. {@link BalpCaptureInterceptor} enters the request
- * when it is about to be handled and clears it when processing completes. HAPI 8.0.0 fires the completion
- * hook in a {@code finally} block of {@code RestfulServer.handleRequest}, so nothing outlives the request
- * on a pooled thread.
+ * request's tenant, target type and acting identity. {@link BalpCaptureInterceptor} binds the request a
+ * capture hook receives just before that hook runs and clears it just after, so the sink sees exactly that
+ * request, on whichever thread runs the hook.
  *
- * <p>The pre-handled hook also fires for each GET entry of a transaction or batch, with a
- * {@link ServletSubRequestDetails}, but the completion hook does not. A sub-request therefore never
- * replaces the client's request: the tenant is the same, and the acting identity is on the client's
- * request.
+ * <p>For a GET entry of a transaction or batch, that request is the entry's {@code ServletSubRequestDetails}.
+ * It has the entry's own target type and paging parameters, and the client's tenant. Its user data is
+ * the client's, so it also has the acting identity. HAPI runs a batch's GET entries on a worker pool, which
+ * is why the binding lasts one hook and not one request.
  */
 final class BalpRequestContext {
 
@@ -23,14 +21,11 @@ final class BalpRequestContext {
 
 	private BalpRequestContext() {}
 
-	static void enter(RequestDetails theRequest) {
-		if (theRequest instanceof ServletSubRequestDetails && CURRENT.get() != null) {
-			return;
-		}
+	static void bind(RequestDetails theRequest) {
 		CURRENT.set(theRequest);
 	}
 
-	/** The request being handled on this thread, or null outside one. */
+	/** The request whose capture hook is running on this thread, or null outside one. */
 	static RequestDetails current() {
 		return CURRENT.get();
 	}
