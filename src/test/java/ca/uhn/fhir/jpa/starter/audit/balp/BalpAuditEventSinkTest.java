@@ -119,7 +119,7 @@ class BalpAuditEventSinkTest {
 
 	@Test
 	void storesEveryEventOfOneRequest() {
-		BalpRequestContext.enter(request("Observation", TENANT));
+		BalpRequestContext.bind(request("Observation", TENANT));
 
 		mySink.recordAuditEvent(event("read", "Observation/1"));
 		mySink.recordAuditEvent(event("read", "Observation/2"));
@@ -406,7 +406,7 @@ class BalpAuditEventSinkTest {
 
 	/** Mimics BalpCaptureInterceptor: the request is held while the server handles it. */
 	private void record(RequestDetails theRequest, AuditEvent theEvent) {
-		BalpRequestContext.enter(theRequest);
+		BalpRequestContext.bind(theRequest);
 		mySink.recordAuditEvent(theEvent);
 	}
 
