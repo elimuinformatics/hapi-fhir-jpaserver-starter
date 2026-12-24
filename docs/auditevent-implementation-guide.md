@@ -596,17 +596,18 @@ Backend services call this server with a service token, so the token alone does 
 
 `OAuthAuthorizationInterceptor` resolves every verified request to exactly one state and stores it on the request; read it with `ActingIdentity.from(requestDetails)`.
 
-- `PRACTITIONER`: the token's `practitioner` claim, else the `X-Request-User` header.
+- `PRACTITIONER`: the token's `practitioner` claim, else the `X-Request-User` header. Either must be the absolute practitioner URL, such as `https://ehr.example.org/fhir/R4/Practitioner/abc`, because its base is the only record of which EHR the practitioner belongs to.
 - `PATIENT`: the token's `patient` claim, else the `X-Request-User` header.
 - `NO_PERSON`: `X-Request-User: none`.
-- `LOST`: anything else, including a malformed claim or header, a header from a client that is not allowlisted, or no identity at all.
+- `LOST`: anything else, including a malformed claim or header, a relative practitioner, a header from a client that is not allowlisted, or no identity at all.
 
 Resolution order is the `practitioner` claim, then the `patient` claim, then the header. A claim that is present always wins: if it is blank, null, not a string or otherwise malformed, the request resolves to `LOST` rather than falling through to the next claim or the header. Only a missing claim falls through.
 
 ### Header contract (for calling services)
 
 - Header name: `X-Request-User`.
-- Accepted values: `Practitioner/<id>`, `Patient/<id>`, the absolute form of either (for example a `fhirUser` URL), or `none`.
+- Accepted values: an absolute practitioner URL (for example a `fhirUser` URL), `Patient/<id>` or its absolute form, or `none`.
+- A relative `Practitioner/<id>` is rejected, because this server cannot tell which EHR it came from.
 - A bare id is rejected, so a service forwarding an Engage `patient` claim must send `Patient/<id>`.
 - Versioned references (`.../_history/<n>`) are rejected.
 - Background paths must send `none` explicitly; omitting the header records the request as `LOST`.
