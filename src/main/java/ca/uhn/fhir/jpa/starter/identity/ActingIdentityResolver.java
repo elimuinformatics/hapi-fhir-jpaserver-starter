@@ -88,9 +88,13 @@ public final class ActingIdentityResolver {
 		}
 
 		String baseUrl = StringUtils.trimToNull(idType.getBaseUrl());
-		return PRACTITIONER.equals(resourceType)
-			? ActingIdentity.practitioner(baseUrl, id)
-			: ActingIdentity.patient(baseUrl, id);
+		if (PRACTITIONER.equals(resourceType)) {
+			// The practitioner lives on the EHR, and its base URL is the only record of which EHR. This
+			// server cannot supply it, so a relative practitioner is rejected rather than recorded with no
+			// system.
+			return baseUrl == null ? null : ActingIdentity.practitioner(baseUrl, id);
+		}
+		return ActingIdentity.patient(baseUrl, id);
 	}
 
 	private static boolean isPresent(Claim claim) {

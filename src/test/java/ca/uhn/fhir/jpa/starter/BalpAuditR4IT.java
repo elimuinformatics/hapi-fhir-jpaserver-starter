@@ -31,7 +31,10 @@ import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CodeType;
+import org.hl7.fhir.r4.model.CodeableConcept;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Enumerations;
+import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.IntegerType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
@@ -91,6 +94,8 @@ import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
   "hapi.fhir.oauth.admin_role=admin-role",
   "hapi.fhir.oauth.audit_role=audit-api-role",
   "hapi.fhir.audit.enabled=true",
+  "hapi.fhir.audit.server_identity=hapi-fhir-r4-test",
+  "hapi.fhir.oauth.identity_header_clients=analytics-workers",
   "hapi.fhir.allow_cascading_deletes=true",
   "hapi.fhir.allow_external_references=true"
 })
@@ -100,6 +105,8 @@ class BalpAuditR4IT {
   private static final String CLIENT_ID = "client-a";
   private static final String TENANT_A = "TENANT-A";
   private static final String TENANT_B = "TENANT-B";
+  private static final String SERVICES = "https://elimu.io/systems/services";
+  private static final String EHR_BASE = "https://ehr.example/fhir/R4";
 
   private static HttpServer ourJwksServer;
   private static RSAPublicKey ourPublicKey;
@@ -351,6 +358,86 @@ class BalpAuditR4IT {
     assertEquals(id.getIdPart(), stored.getIdElement().getIdPart());
   }
 
+  @Test
+  void aPractitionerRead_namesTheClientTheServerAndThePractitioner() {
+    IIdType id = createObservation().toUnqualifiedVersionless();
+    String token = token(List.of("admin-role"),
+      Map.of("azp", "hypertension-api", "practitioner", EHR_BASE + "/Practitioner/prac-1"));
+
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.read().resource(Observation.class).withId(id)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(token))
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .execute();
+
+    AuditEvent event = latestAuditEventInTenantA();
+    assertEquals("read", event.getSubtypeFirstRep().getCode());
+    assertEquals(3, event.getAgent().size());
+    AuditEvent.AuditEventAgentComponent client = event.getAgent().get(0);
+    assertEquals("110152", client.getType().getCodingFirstRep().getCode(), "Read client is Destination Role ID");
+    assertEquals(SERVICES, client.getWho().getIdentifier().getSystem());
+    assertEquals("hypertension-api", client.getWho().getIdentifier().getValue());
+    assertEquals("hypertension-api", client.getWho().getDisplay());
+    assertFalse(client.getNetwork().hasType() || client.getNetwork().hasAddress(), "no IP-address claim");
+    assertEquals("unknown",
+      ((CodeType) client.getNetwork().getExtensionByUrl("http://hl7.org/fhir/StructureDefinition/data-absent-reason").getValue()).getValue());
+    AuditEvent.AuditEventAgentComponent server = event.getAgent().get(1);
+    assertEquals("110153", server.getType().getCodingFirstRep().getCode(), "Read server is Source Role ID");
+    assertEquals("hapi-fhir-r4-test", server.getWho().getIdentifier().getValue());
+    assertEquals("hapi-fhir-r4-test", event.getSource().getObserver().getIdentifier().getValue());
+    AuditEvent.AuditEventAgentComponent user = event.getAgent().get(2);
+    assertTrue(user.getRequestor());
+    assertEquals(EHR_BASE, user.getWho().getIdentifier().getSystem());
+    assertEquals("prac-1", user.getWho().getIdentifier().getValue());
+  }
+
+  @Test
+  void aReadNoPersonCaused_hasNoUserAgent() {
+    IIdType id = createObservation().toUnqualifiedVersionless();
+    String token = token(List.of("admin-role"), Map.of("azp", "analytics-workers"));
+
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.read().resource(Observation.class).withId(id)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(token))
+      .withAdditionalHeader("X-Request-User", "none")
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .execute();
+
+    AuditEvent event = latestAuditEventInTenantA();
+    assertEquals(2, event.getAgent().size(), "client and server only");
+    assertFalse(event.getAgent().stream().anyMatch(AuditEvent.AuditEventAgentComponent::getRequestor));
+    assertEquals("analytics-workers", event.getAgent().get(0).getWho().getIdentifier().getValue());
+  }
+
+  @Test
+  void aPatientRead_carriesTheEhrIdAndIsFoundByIt() {
+    IIdType patient = createPatientWithEhrId("ehr-read-1");
+    readPatient(patient);
+
+    AuditEvent event = latestAuditEventInTenantA();
+    assertEquals("read", event.getSubtypeFirstRep().getCode());
+    Identifier ehrId = patientEntity(event).getWhat().getIdentifier();
+    assertEquals(EHR_BASE, ehrId.getSystem());
+    assertEquals("ehr-read-1", ehrId.getValue());
+    assertTrue(auditEventsByEntityPatientIdentifier(EHR_BASE, "ehr-read-1").stream()
+        .anyMatch(e -> "read".equals(e.getSubtypeFirstRep().getCode())),
+      "found by entity-patient with the EHR id");
+  }
+
+  @Test
+  void deletingAPatient_recordsTheEhrIdFromItsLastVersion() {
+    IIdType patient = createPatientWithEhrId("ehr-delete-1");
+
+    myTenantInterceptor.setTenantId(TENANT_A);
+    myClient.delete().resourceById(patient)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute();
+
+    AuditEvent event = latestAuditEventInTenantA();
+    assertEquals("delete", event.getSubtypeFirstRep().getCode());
+    assertEquals("ehr-delete-1", patientEntity(event).getWhat().getIdentifier().getValue());
+  }
+
   /** Runs the access in TENANT-A and checks it left exactly one event there, and none in TENANT-B. */
   private void assertOneEventInTenantA(String theSubtype, Supplier<?> theAccess) {
     int beforeA = auditEventCount(TENANT_A);
@@ -380,6 +467,36 @@ class BalpAuditR4IT {
     return myClient.create().resource(new Patient().setActive(true))
       .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
       .execute().getId().toUnqualifiedVersionless();
+  }
+
+  private IIdType createPatientWithEhrId(String theEhrId) {
+    Patient patient = new Patient().setActive(true);
+    patient.addIdentifier()
+      .setType(new CodeableConcept(new Coding("http://elimu.io/identifier", "fhir-resource-id", null)))
+      .setSystem(EHR_BASE)
+      .setValue(theEhrId);
+    myTenantInterceptor.setTenantId(TENANT_A);
+    return myClient.create().resource(patient)
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAdminToken))
+      .execute().getId().toUnqualifiedVersionless();
+  }
+
+  private static AuditEvent.AuditEventEntityComponent patientEntity(AuditEvent theEvent) {
+    return theEvent.getEntity().stream()
+      .filter(e -> "1".equals(e.getRole().getCode()))
+      .findFirst()
+      .orElseThrow(() -> new AssertionError("no Patient entity"));
+  }
+
+  private List<AuditEvent> auditEventsByEntityPatientIdentifier(String theSystem, String theValue) {
+    myTenantInterceptor.setTenantId(TENANT_A);
+    Bundle result = myClient.search().forResource(AuditEvent.class)
+      .where(new TokenClientParam("entity-patient").exactly().systemAndCode(theSystem, theValue))
+      .returnBundle(Bundle.class)
+      .cacheControl(new CacheControlDirective().setNoCache(true))
+      .withAdditionalHeader(HttpHeaders.AUTHORIZATION, bearer(myAuditToken))
+      .execute();
+    return result.getEntry().stream().map(e -> (AuditEvent) e.getResource()).collect(Collectors.toList());
   }
 
   private void readPatient(IIdType thePatient) {
@@ -529,7 +646,13 @@ class BalpAuditR4IT {
   }
 
   private static String tokenForRoles(List<String> roles) {
-    return JWT.create()
+    return token(roles, Map.of());
+  }
+
+  private static String token(List<String> roles, Map<String, String> theClaims) {
+    com.auth0.jwt.JWTCreator.Builder builder = JWT.create();
+    theClaims.forEach(builder::withClaim);
+    return builder
       .withKeyId(KEY_ID)
       .withIssuer("http://test-issuer")
       .withSubject("test-subject")
