@@ -4,10 +4,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 
-/**
- * The Keycloak client that called the server, from the verified token's {@code azp} claim. A shared
- * client such as {@code omnibus-api} names itself here, not the service that used it.
- */
+/** The Keycloak client that called the server, from the verified token's {@code azp} claim. */
 public final class CallingClient {
 
 	public static final String USER_DATA_KEY = CallingClient.class.getName();

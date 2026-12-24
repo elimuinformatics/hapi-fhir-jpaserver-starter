@@ -655,13 +655,13 @@ audited, and the search URL is removed from query events. A failure to store an 
 ERROR and never fails the client's request.
 
 Set `hapi.fhir.audit.server_identity` (environment variable `HAPI_FHIR_AUDIT_SERVER_IDENTITY`) to the
-server's identity, which is its ECS service name, such as `hapi-fhir-r4-baystate`. With audit enabled
-and no identity set, the server logs an error and records nothing. Each event is corrected to its IHE
-BALP profile before it is stored:
+server's identity, which is its ECS service name without the environment suffix. For example, the
+`hapi-fhir-r4-baystate-stage` service in stage and the `hapi-fhir-r4-baystate` service in prod both
+use `hapi-fhir-r4-baystate`. With audit enabled and no identity set, the server logs an error and
+records nothing. Each event is corrected to its IHE BALP profile before it is stored:
 
-- The client agent is the token's `azp` under `https://elimu.io/systems/services`, with the same name
-  as its display. A shared Keycloak client such as `omnibus-api` names itself, not the service that
-  used it. Its `network` carries only a `data-absent-reason` of `unknown`: the server records no
+- The client agent is the token's `azp`, which names its Keycloak client, under
+  `https://elimu.io/systems/services`, with the same name as its display. Its `network` carries only a `data-absent-reason` of `unknown`: the server records no
   client address, and HAPI 8.0.0 would otherwise type the empty `network` as an IP address.
 - The server agent and `source.observer` carry the server identity under the same system.
 - Read and PatientRead events have client `110152` and server `110153`, as the profiles require. HAPI
