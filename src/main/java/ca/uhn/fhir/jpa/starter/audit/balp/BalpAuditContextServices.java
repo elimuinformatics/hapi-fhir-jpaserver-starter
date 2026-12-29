@@ -13,10 +13,10 @@ import org.hl7.fhir.r4.model.Reference;
 /**
  * Supplies the request-dependent parts of each BALP event.
  *
- * <p>The agents here are the minimum needed for the event to be stored: the practitioner is an
- * identifier rather than a reference because the practitioner lives on the EHR, not on this server.
- * The full agent shape (client service, optional user, server identity) is set by the event sink when
- * event shaping is added.
+ * <p>The practitioner is an identifier rather than a reference because the practitioner lives on the
+ * EHR, not on this server. HAPI requires a non-null user, so a request with no person gets a
+ * placeholder here; {@link BalpEventShaper} then removes it or replaces it, and also sets the client
+ * and server agents.
  */
 public class BalpAuditContextServices implements IBalpAuditContextServices {
 

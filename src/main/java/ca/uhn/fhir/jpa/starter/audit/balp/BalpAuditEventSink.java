@@ -13,11 +13,14 @@ import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
+import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import ca.uhn.fhir.storage.interceptor.balp.IBalpAuditEventSink;
 import org.hl7.fhir.r4.model.AuditEvent;
 import org.hl7.fhir.r4.model.AuditEvent.AuditEventEntityComponent;
 import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.IdType;
+import org.hl7.fhir.r4.model.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.annotation.Propagation;
@@ -34,6 +37,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *       {@code AuditEvent} search, which are told apart by the stored search's resource type.
  *   <li>Query events lose {@code entity.description} and {@code entity.query}, which hold the raw
  *       search URL and so can hold names or birth dates.
+ *   <li>Each event is shaped to its BALP profile and the request's acting identity by
+ *       {@link BalpEventShaper}, and its Patient entity gets the EHR id by
+ *       {@link BalpPatientIdentifierLookup}.
  *   <li>The write never fails the client's request. HAPI calls the sink for creates, updates and
  *       deletes from a pre-commit hook, inside the client's transaction. The event is written after
  *       that transaction commits, in a transaction of its own: a failed write inside the client's
@@ -56,14 +62,19 @@ public class BalpAuditEventSink implements IBalpAuditEventSink {
 	private final DaoRegistry myDaoRegistry;
 	private final IHapiTransactionService myTransactionService;
 	private final ISearchCacheSvc mySearchCacheSvc;
+	private final BalpEventShaper myShaper;
+	private final BalpPatientIdentifierLookup myPatientLookup;
 
 	public BalpAuditEventSink(
 			DaoRegistry theDaoRegistry,
 			IHapiTransactionService theTransactionService,
-			ISearchCacheSvc theSearchCacheSvc) {
+			ISearchCacheSvc theSearchCacheSvc,
+			String theServerIdentity) {
 		myDaoRegistry = theDaoRegistry;
 		myTransactionService = theTransactionService;
 		mySearchCacheSvc = theSearchCacheSvc;
+		myShaper = new BalpEventShaper(theServerIdentity);
+		myPatientLookup = new BalpPatientIdentifierLookup(theDaoRegistry);
 	}
 
 	@Override
@@ -79,39 +90,83 @@ public class BalpAuditEventSink implements IBalpAuditEventSink {
 				return;
 			}
 			stripQueryText(theAuditEvent);
+			if (!myShaper.shape(theAuditEvent, request)) {
+				ourLog.error("Storing a BALP AuditEvent ({}) unshaped: its agents are not the ones HAPI builds",
+						subtype(theAuditEvent));
+			}
+			// Only an event with a Patient entity needs the base, to tell this server's Patients apart.
+			String serverBase =
+					BalpPatientIdentifierLookup.hasPatientEntity(theAuditEvent) ? request.getFhirServerBase() : null;
 
 			if (TransactionSynchronizationManager.isSynchronizationActive()) {
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
 					public void afterCommit() {
-						persistQuietly(theAuditEvent, tenant);
+						persistQuietly(theAuditEvent, tenant, serverBase);
 					}
 				});
 			} else {
-				persistQuietly(theAuditEvent, tenant);
+				persistQuietly(theAuditEvent, tenant, serverBase);
 			}
 		} catch (RuntimeException e) {
-			logFailure(e, theAuditEvent, tenant);
+			logFailure("store", e, theAuditEvent, tenant);
 		}
 	}
 
-	private void persistQuietly(AuditEvent theAuditEvent, String theTenant) {
+	private void persistQuietly(AuditEvent theAuditEvent, String theTenant, String theServerBase) {
+		if (theServerBase != null) {
+			addEhrIdentifiersQuietly(theAuditEvent, theTenant, theServerBase);
+		}
 		try {
 			persist(theAuditEvent, theTenant);
 		} catch (RuntimeException e) {
-			logFailure(e, theAuditEvent, theTenant);
+			logFailure("store", e, theAuditEvent, theTenant);
+		}
+	}
+
+	/**
+	 * Looks up each Patient in a transaction of its own, so a failed lookup costs only that entity's
+	 * identifier and never the event or the other entities. It runs after the client's transaction
+	 * commits, when a Patient the request created is visible.
+	 *
+	 * <p>A Patient that is not stored, or whose last version before a delete was expunged, has no EHR id
+	 * to add, so it keeps only its reference, as a Patient without that identifier does. The exception
+	 * is caught outside the transaction, because it marks the transaction rollback-only.
+	 */
+	private void addEhrIdentifiersQuietly(AuditEvent theAuditEvent, String theTenant, String theServerBase) {
+		for (BalpPatientIdentifierLookup.LocalPatient target :
+				BalpPatientIdentifierLookup.localPatients(theAuditEvent, theServerBase)) {
+			try {
+				SystemRequestDetails request = systemRequest(theTenant);
+				Identifier ehrId = myTransactionService
+						.withRequest(request)
+						.withPropagation(Propagation.REQUIRES_NEW)
+						.execute(() -> myPatientLookup.ehrIdentifier(target.patientId(), request));
+				if (ehrId != null) {
+					target.entity().getWhat().setIdentifier(ehrId);
+				}
+			} catch (ResourceNotFoundException | ResourceGoneException e) {
+				ourLog.debug("No EHR patient id for a BALP AuditEvent ({}): the Patient is not stored", subtype(theAuditEvent));
+			} catch (RuntimeException e) {
+				logFailure("add the EHR patient id to", e, theAuditEvent, theTenant);
+			}
 		}
 	}
 
 	private void persist(AuditEvent theAuditEvent, String theTenant) {
-		SystemRequestDetails request = theTenant == null
-				? new SystemRequestDetails()
-				: SystemRequestDetails.forRequestPartitionId(partitionOf(theTenant));
-		request.getUserData().put(INTERNAL_WRITE, Boolean.TRUE);
+		SystemRequestDetails request = systemRequest(theTenant);
 		myTransactionService
 				.withRequest(request)
 				.withPropagation(Propagation.REQUIRES_NEW)
 				.execute(() -> myDaoRegistry.getResourceDao(AuditEvent.class).create(theAuditEvent, request));
+	}
+
+	private static SystemRequestDetails systemRequest(String theTenant) {
+		SystemRequestDetails request = theTenant == null
+				? new SystemRequestDetails()
+				: SystemRequestDetails.forRequestPartitionId(partitionOf(theTenant));
+		request.getUserData().put(INTERNAL_WRITE, Boolean.TRUE);
+		return request;
 	}
 
 	private static RequestPartitionId partitionOf(String theTenant) {
@@ -164,9 +219,11 @@ public class BalpAuditEventSink implements IBalpAuditEventSink {
 
 	// Logs no resource content: an exception message can quote references or search parameters, so
 	// only its class and HAPI error code are logged.
-	private static void logFailure(RuntimeException theException, AuditEvent theAuditEvent, String theTenant) {
+	private static void logFailure(
+			String theAction, RuntimeException theException, AuditEvent theAuditEvent, String theTenant) {
 		ourLog.error(
-				"Failed to store a BALP AuditEvent ({}) in partition {}: {}{}",
+				"Failed to {} a BALP AuditEvent ({}) in partition {}: {}{}",
+				theAction,
 				subtype(theAuditEvent),
 				theTenant,
 				theException.getClass().getName(),

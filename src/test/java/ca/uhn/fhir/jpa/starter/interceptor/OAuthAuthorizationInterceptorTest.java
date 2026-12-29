@@ -32,6 +32,7 @@ import com.auth0.jwt.interfaces.DecodedJWT;
 import ca.uhn.fhir.jpa.starter.AppProperties;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentity;
 import ca.uhn.fhir.jpa.starter.identity.ActingIdentityResolver;
+import ca.uhn.fhir.jpa.starter.identity.CallingClient;
 import ca.uhn.fhir.jpa.starter.util.OAuth2Helper;
 import ca.uhn.fhir.rest.api.Constants;
 import ca.uhn.fhir.rest.api.RequestTypeEnum;
@@ -987,6 +988,26 @@ class OAuthAuthorizationInterceptorTest {
 	}
 
 	@Test
+	void buildRuleList_verifiedToken_storesTheCallingClient() {
+		Map<Object, Object> userData = new HashMap<>();
+		when(myRequestDetails.getUserData()).thenReturn(userData);
+
+		try (MockedStatic<OAuth2Helper> helperMock = mockStatic(OAuth2Helper.class);
+			 MockedStatic<JWT> jwtMock = mockStatic(JWT.class)) {
+			helperMock.when(() -> OAuth2Helper.hasToken(myRequestDetails)).thenReturn(true);
+			helperMock.when(() -> OAuth2Helper.getToken(myRequestDetails)).thenReturn(TEST_TOKEN);
+			helperMock.when(() -> OAuth2Helper.verify(any(DecodedJWT.class), anyString(), anyString())).thenAnswer(invocation -> null);
+			helperMock.when(() -> OAuth2Helper.getClientRoles(myDecodedJwt, "client-a")).thenReturn(List.of("admin-role"));
+			helperMock.when(() -> OAuth2Helper.getClaimAsString(myDecodedJwt, "azp")).thenReturn("analytics-workers");
+			jwtMock.when(() -> JWT.decode(TEST_TOKEN)).thenReturn(myDecodedJwt);
+
+			myInterceptor.buildRuleList(myRequestDetails);
+
+			assertEquals("analytics-workers", CallingClient.from(myRequestDetails));
+		}
+	}
+
+	@Test
 	void buildRuleList_tokenVerificationFailure_storesNoActingIdentity() {
 		Map<Object, Object> userData = new HashMap<>();
 		when(myRequestDetails.getUserData()).thenReturn(userData);
@@ -1001,6 +1022,7 @@ class OAuthAuthorizationInterceptorTest {
 
 			assertThrows(AuthenticationException.class, () -> myInterceptor.buildRuleList(myRequestDetails));
 			assertFalse(userData.containsKey(ActingIdentity.USER_DATA_KEY));
+			assertFalse(userData.containsKey(CallingClient.USER_DATA_KEY));
 		}
 	}
 

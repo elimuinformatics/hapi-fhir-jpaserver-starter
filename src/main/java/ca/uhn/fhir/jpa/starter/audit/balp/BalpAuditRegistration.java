@@ -2,6 +2,7 @@ package ca.uhn.fhir.jpa.starter.audit.balp;
 
 import java.util.function.Supplier;
 
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,7 +29,8 @@ public final class BalpAuditRegistration {
 	 *
 	 * <p>Capture is refused on a server that is not R4, because HAPI builds BALP events as R4 resources,
 	 * and in patient-id partitioning mode, because the sink places each event by the request's tenant
-	 * and a request in that mode has none.
+	 * and a request in that mode has none. It is also refused when {@code hapi.fhir.audit.server_identity}
+	 * is unset, because every event names the server that answered.
 	 *
 	 * @return whether the interceptor was registered
 	 */
@@ -51,7 +53,13 @@ public final class BalpAuditRegistration {
 			ourLog.error("BALP capture is not registered: it does not support patient-id partitioning mode");
 			return false;
 		}
-		BalpAuditEventSink sink = new BalpAuditEventSink(theDaoRegistry, theTransactionService.get(), theSearchCacheSvc.get());
+		String serverIdentity = StringUtils.trimToNull(theAppProperties.getAudit().getServer_identity());
+		if (serverIdentity == null) {
+			ourLog.error("BALP capture is not registered: hapi.fhir.audit.server_identity is not set");
+			return false;
+		}
+		BalpAuditEventSink sink = new BalpAuditEventSink(
+				theDaoRegistry, theTransactionService.get(), theSearchCacheSvc.get(), serverIdentity);
 		theServer.registerInterceptor(new BalpAuditCaptureInterceptor(sink, new BalpAuditContextServices()));
 		return true;
 	}

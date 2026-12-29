@@ -597,17 +597,18 @@ Backend services call this server with a service token, so the token alone does 
 
 `OAuthAuthorizationInterceptor` resolves every verified request to exactly one state and stores it on the request; read it with `ActingIdentity.from(requestDetails)`.
 
-- `PRACTITIONER`: the token's `practitioner` claim, else the `X-Request-User` header.
+- `PRACTITIONER`: the token's `practitioner` claim, else the `X-Request-User` header. Either must be the absolute practitioner URL, such as `https://ehr.example.org/fhir/R4/Practitioner/abc`, because its base is the only record of which EHR the practitioner belongs to.
 - `PATIENT`: the token's `patient` claim, else the `X-Request-User` header.
 - `NO_PERSON`: `X-Request-User: none`.
-- `LOST`: anything else, including a malformed claim or header, a header from a client that is not allowlisted, or no identity at all.
+- `LOST`: anything else, including a malformed claim or header, a relative practitioner, a header from a client that is not allowlisted, or no identity at all.
 
 Resolution order is the `practitioner` claim, then the `patient` claim, then the header. A claim that is present always wins: if it is blank, null, not a string or otherwise malformed, the request resolves to `LOST` rather than falling through to the next claim or the header. Only a missing claim falls through.
 
 ### Header contract (for calling services)
 
 - Header name: `X-Request-User`.
-- Accepted values: `Practitioner/<id>`, `Patient/<id>`, the absolute form of either (for example a `fhirUser` URL), or `none`.
+- Accepted values: an absolute practitioner URL (for example a `fhirUser` URL), `Patient/<id>` or its absolute form, or `none`.
+- A relative `Practitioner/<id>` is rejected, because this server cannot tell which EHR it came from.
 - A bare id is rejected, so a service forwarding an Engage `patient` claim must send `Patient/<id>`.
 - Versioned references (`.../_history/<n>`) are rejected.
 - Background paths must send `none` explicitly; omitting the header records the request as `LOST`.
@@ -655,6 +656,26 @@ request it audits, after that request's transaction commits. Requests on `AuditE
 audited, and the search URL is removed from query events. A failure to store an event is logged at
 ERROR and never fails the client's request.
 
+Set `hapi.fhir.audit.server_identity` (environment variable `HAPI_FHIR_AUDIT_SERVER_IDENTITY`) to the
+server's identity, which is its ECS service name without the environment suffix. For example, the
+`hapi-fhir-r4-baystate-stage` service in stage and the `hapi-fhir-r4-baystate` service in prod both
+use `hapi-fhir-r4-baystate`. With audit enabled and no identity set, the server logs an error and
+records nothing. Each event is corrected to its IHE BALP profile before it is stored:
+
+- The client agent is the token's `azp`, which names its Keycloak client, under
+  `https://elimu.io/systems/services`, with the same name as its display. Its `network` carries only a `data-absent-reason` of `unknown`: the server records no
+  client address, and HAPI 8.0.0 would otherwise type the empty `network` as an IP address.
+- The server agent and `source.observer` carry the server identity under the same system.
+- Read and PatientRead events have client `110152` and server `110153`, as the profiles require. HAPI
+  8.0.0 has them the other way round.
+- The user agent follows the request's acting identity. A practitioner is an identifier whose system
+  is the EHR FHIR base. A patient is the absolute reference to the Patient on this server. With
+  `X-Request-User: none` there is no user agent, and when no valid identity reached the server the
+  user agent's `who` carries only a `data-absent-reason` of `unknown`.
+- The Patient entity of an event about a Patient on this server also carries the Patient's
+  `fhir-resource-id` identifier, as `system` and `value`. For a deleted Patient it comes from the last
+  version before the delete. A Patient without that identifier gives the reference only.
+
 Each event references resources by the request's absolute base without a version, such as
 `https://fhir-r4.elimuinformatics.com/baseR4/<TENANT>/Patient/123`. The server needs
 `allow_external_references: true`, and HAPI then stores these references as URLs rather than as links,
@@ -663,9 +684,9 @@ address to `local_base_urls`: the references would become links again, deleting 
 would return 409, and the delete event would be rejected with HAPI-1096. Search events with the full
 absolute reference, for example `entity=<base>/Patient/123`.
 
-`_history` reads and extended operations such as `$everything` are not captured. The property is
-not in this repo's `application.yaml`, so set it in the deployment's own configuration file or
-through the environment variable.
+`_history` reads and extended operations such as `$everything` are not captured. Neither property is
+in this repo's `application.yaml`, so set them in the deployment's own configuration file or through
+the environment variables.
 
 ## Implementation Plan (Phased)
 

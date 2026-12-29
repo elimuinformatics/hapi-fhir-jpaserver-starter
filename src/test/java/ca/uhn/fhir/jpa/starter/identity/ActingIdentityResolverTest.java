@@ -1,7 +1,6 @@
 package ca.uhn.fhir.jpa.starter.identity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -29,6 +28,8 @@ import ch.qos.logback.core.read.ListAppender;
 class ActingIdentityResolverTest {
 
 	private static final List<String> HEADER_CLIENTS = List.of("omnibus-api", "optout");
+	private static final String EHR_BASE = "https://ehr.example.org/fhir/R4";
+	private static final String PRACTITIONER = EHR_BASE + "/Practitioner/abc";
 
 	private Logger myLogger;
 	private ListAppender<ILoggingEvent> myAppender;
@@ -47,22 +48,18 @@ class ActingIdentityResolverTest {
 	}
 
 	@Test
-	void practitionerClaim_resolvesToPractitioner() {
-		ActingIdentity identity = resolve(token(Map.of("azp", "sapphire", "practitioner", "Practitioner/abc")), null);
+	void absolutePractitionerClaim_keepsTheBaseUrl() {
+		ActingIdentity identity = resolve(token(Map.of("azp", "sapphire", "practitioner", PRACTITIONER)), null);
 
 		assertEquals(State.PRACTITIONER, identity.getState());
 		assertEquals("Practitioner/abc", identity.getReference());
-		assertNull(identity.getBaseUrl());
+		assertEquals(EHR_BASE, identity.getBaseUrl());
 	}
 
 	@Test
-	void absolutePractitionerClaim_keepsTheBaseUrl() {
-		ActingIdentity identity = resolve(
-			token(Map.of("azp", "sapphire", "practitioner", "https://ehr.example.org/fhir/R4/Practitioner/abc")), null);
-
-		assertEquals(State.PRACTITIONER, identity.getState());
-		assertEquals("Practitioner/abc", identity.getReference());
-		assertEquals("https://ehr.example.org/fhir/R4", identity.getBaseUrl());
+	void relativePractitionerClaim_resolvesToLostAndIgnoresTheHeader() {
+		assertEquals(ActingIdentity.LOST,
+			resolve(token(Map.of("azp", "omnibus-api", "practitioner", "Practitioner/abc")), PRACTITIONER));
 	}
 
 	@Test
@@ -76,24 +73,25 @@ class ActingIdentityResolverTest {
 	@Test
 	void practitionerAndPatientClaims_practitionerWins() {
 		ActingIdentity identity = resolve(
-			token(Map.of("azp", "sapphire", "practitioner", "Practitioner/abc", "patient", "456")), null);
+			token(Map.of("azp", "sapphire", "practitioner", PRACTITIONER, "patient", "456")), null);
 
 		assertEquals("Practitioner/abc", identity.getReference());
 	}
 
 	@Test
 	void claimOverridesHeaderFromAllowlistedClient() {
-		ActingIdentity identity = resolve(token(Map.of("azp", "omnibus-api", "patient", "456")), "Practitioner/other");
+		ActingIdentity identity = resolve(token(Map.of("azp", "omnibus-api", "patient", "456")), EHR_BASE + "/Practitioner/other");
 
 		assertEquals("Patient/456", identity.getReference());
 	}
 
 	@Test
 	void practitionerHeaderFromAllowlistedClient_resolvesToPractitioner() {
-		ActingIdentity identity = resolve(token(Map.of("azp", "omnibus-api")), "Practitioner/abc");
+		ActingIdentity identity = resolve(token(Map.of("azp", "omnibus-api")), PRACTITIONER);
 
 		assertEquals(State.PRACTITIONER, identity.getState());
 		assertEquals("Practitioner/abc", identity.getReference());
+		assertEquals(EHR_BASE, identity.getBaseUrl());
 	}
 
 	@Test
@@ -121,7 +119,7 @@ class ActingIdentityResolverTest {
 
 	@Test
 	void headerFromNonAllowlistedClient_isIgnoredAndLogged() {
-		ActingIdentity identity = resolve(token(Map.of("azp", "sapphire")), "Practitioner/abc");
+		ActingIdentity identity = resolve(token(Map.of("azp", "sapphire")), PRACTITIONER);
 
 		assertEquals(ActingIdentity.LOST, identity);
 		assertTrue(myAppender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
@@ -136,17 +134,17 @@ class ActingIdentityResolverTest {
 
 	@Test
 	void headerFromTokenWithoutAzp_isIgnored() {
-		assertEquals(ActingIdentity.LOST, resolve(token(Map.of()), "Practitioner/abc"));
+		assertEquals(ActingIdentity.LOST, resolve(token(Map.of()), PRACTITIONER));
 	}
 
 	@Test
 	void emptyAllowlist_neverHonorsTheHeader() {
 		assertEquals(ActingIdentity.LOST,
-			ActingIdentityResolver.resolve(token(Map.of("azp", "omnibus-api")), "Practitioner/abc", List.of()));
+			ActingIdentityResolver.resolve(token(Map.of("azp", "omnibus-api")), PRACTITIONER, List.of()));
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"Observation/1", "Practitioner/", "123", "garbage value", "Practitioner/a b",
+	@ValueSource(strings = {"Observation/1", "Practitioner/", "Practitioner/abc", "123", "garbage value", "Practitioner/a b",
 		"Patient/0123456789012345678901234567890123456789012345678901234567890123456789",
 		"Practitioner/abc/_history/2"})
 	void malformedHeaderFromAllowlistedClient_resolvesToLost(String header) {
@@ -157,7 +155,7 @@ class ActingIdentityResolverTest {
 	@ValueSource(strings = {"abc", "Patient/abc", "Practitioner/", "Practitioner/abc/_history/2"})
 	void malformedPractitionerClaim_resolvesToLost(String claim) {
 		assertEquals(ActingIdentity.LOST,
-			resolve(token(Map.of("azp", "omnibus-api", "practitioner", claim)), "Practitioner/fromHeader"));
+			resolve(token(Map.of("azp", "omnibus-api", "practitioner", claim)), EHR_BASE + "/Practitioner/fromHeader"));
 	}
 
 	@Test
@@ -167,7 +165,7 @@ class ActingIdentityResolverTest {
 			.withArrayClaim("practitioner", new String[] {"Practitioner/abc"})
 			.sign(Algorithm.HMAC256("test-secret")));
 
-		assertEquals(ActingIdentity.LOST, resolve(jwt, "Practitioner/fromHeader"));
+		assertEquals(ActingIdentity.LOST, resolve(jwt, EHR_BASE + "/Practitioner/fromHeader"));
 	}
 
 	@Test

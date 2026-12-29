@@ -898,6 +898,8 @@ public class AppProperties {
   /** Record an AuditEvent for each RESTful data access, currently through IHE Basic Audit Log Patterns (BALP). */
   public static class Audit {
     private Boolean enabled = false;
+    /** This server's identity under https://elimu.io/systems/services, such as hapi-fhir-r4-baystate. */
+    private String server_identity;
 
     public Boolean getEnabled() {
       return enabled;
@@ -905,6 +907,14 @@ public class AppProperties {
 
     public void setEnabled(Boolean enabled) {
       this.enabled = enabled;
+    }
+
+    public String getServer_identity() {
+      return server_identity;
+    }
+
+    public void setServer_identity(String server_identity) {
+      this.server_identity = server_identity;
     }
   }
 
