@@ -3,13 +3,17 @@ package ca.uhn.fhir.jpa.starter.audit.balp;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 
 /**
- * Carries the request that an event is being built for from the context services to the sink.
+ * Holds, for the sink, the request whose BALP event is being recorded.
  *
- * <p>HAPI's {@code IBalpAuditEventSink.recordAuditEvent} receives only the event, but the sink needs
- * the request's tenant and target type. {@code BalpAuditCaptureInterceptor} (HAPI 8.0.0) builds each
- * event with {@code createAuditEventCommon}, which calls {@code getAgentClientWho(request)}, and then
- * hands that event to the sink synchronously on the same thread before building the next one. So the
- * context services set this holder and the sink takes and clears it.
+ * <p>HAPI's {@code IBalpAuditEventSink.recordAuditEvent} receives only the event, but the sink needs the
+ * request's tenant, target type and acting identity. {@link BalpCaptureInterceptor} binds the request a
+ * capture hook receives just before that hook runs and clears it just after, so the sink sees exactly that
+ * request, on whichever thread runs the hook.
+ *
+ * <p>For a GET entry of a transaction or batch, that request is the entry's {@code ServletSubRequestDetails}.
+ * It has the entry's own target type and paging parameters, and the client's tenant. Its user data is
+ * the client's, so it also has the acting identity. HAPI runs a batch's GET entries on a worker pool, which
+ * is why the binding lasts one hook and not one request.
  */
 final class BalpRequestContext {
 
@@ -17,14 +21,16 @@ final class BalpRequestContext {
 
 	private BalpRequestContext() {}
 
-	static void set(RequestDetails theRequest) {
+	static void bind(RequestDetails theRequest) {
 		CURRENT.set(theRequest);
 	}
 
-	/** Returns the request recorded for the event being stored, and clears it. */
-	static RequestDetails take() {
-		RequestDetails request = CURRENT.get();
+	/** The request whose capture hook is running on this thread, or null outside one. */
+	static RequestDetails current() {
+		return CURRENT.get();
+	}
+
+	static void clear() {
 		CURRENT.remove();
-		return request;
 	}
 }
